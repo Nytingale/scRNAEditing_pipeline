@@ -191,6 +191,9 @@ neutral_colour <- "grey40"
 # Filter outcome of a site in schematics (kept vs removed)
 cmap_filter_keep <- c(Kept = "#0072B2", Removed = "#D55E00")
 
+# Subsampling seeds of the sequential subsampling (Figure 2g); vermillion is left for the plateau line
+cmap_seqsub_seed <- c("3636" = "#0072B2", "8787" = "#E69F00", "1919" = "#CC79A7")
+
 # KO ground-truth coverage gates
 cmap_gate <- c("Power-gated" = "#0072B2", "Depth-gated" = "#E69F00")
 
@@ -243,7 +246,7 @@ cmap_datasetname <- c(
   "Mouse Cortex (Smart-seq2)"       = "#FFCC00",
   "Mouse Cortex (DroNc-seq)"        = "#FFE100",
   "Mouse Cortex (sci-RNA-seq)"      = "#FFF07A",
-  "Octopus Visual System"           = "chocolate4",
+  "Octopus Optic Lobe"              = "chocolate4",
   "Octopus Brain"                   = "#B08A74",
   "Xenopus Embryo"                  = "#007D34",
   "Xenopus Animal Cap"              = "#7DD06F",
@@ -293,6 +296,61 @@ cmap_method <- c(
   scAllele                               = "#8C510A",
   "Cellsnp-lite"                         = "#F07800",
   BCFtools                               = "#00AAFF"
+)
+
+# ── Differential-editing tests (original manuscript Fig. 5; JACUSA2 as cmap_method) ──
+# Same values as mcols in nextflow/bin/diffedit_plot.R; CCT, capped CCT and Bonferroni minimum are new.
+# Wilcoxon is grey, not the original green: limma's red-brown is on the same plots.
+cmap_de_method <- c(
+  redit        = "#9ECDE9",
+  wilcoxon     = "#555555",
+  fisher       = "#EFC03B",
+  limma        = "#B13A06",
+  jacusa2      = "#6A3FA0",
+  union        = "#BB8446",
+  intersection = "#EDE590",
+  cct          = "#E7298A",
+  cct_cap      = "#F4A6C9",
+  bonfmin      = "#1B7E8A",
+  "REDIT-LLR"      = "#9ECDE9",
+  Wilcoxon         = "#555555",
+  "Fisher's"       = "#EFC03B",
+  JACUSA2          = "#6A3FA0",
+  Union            = "#BB8446",
+  Intersection     = "#EDE590",
+  CCT              = "#E7298A",
+  "CCT (capped)"   = "#F4A6C9",
+  "Bonferroni min" = "#1B7E8A"
+)
+
+label_de_method <- c(redit = "REDIT-LLR", wilcoxon = "Wilcoxon", fisher = "Fisher's", limma = "limma",
+                     jacusa2 = "JACUSA2", union = "Union", intersection = "Intersection", cct = "CCT",
+                     cct_cap = "CCT (capped)", bonfmin = "Bonferroni min")
+
+# Significance cut-off line in the original-style differential-editing grid (original Fig. 5b: red dotted).
+# Safe only because cmap_de_method has no green (Wilcoxon is grey).
+de_threshold_colour <- "#E31A1C"
+
+# Differential-editing simulation schematic: groups A / B (blue vs orange), planted vs null sites, and read alleles
+# (neutral greys, so they never compete with the group colours).
+cmap_de_schematic <- c(
+  A        = "#0072B2",
+  B        = "#E69F00",
+  unused   = "grey90",
+  planted  = "#CC79A7",
+  null     = "grey80",
+  ref      = "grey88",
+  edited   = "grey30"
+)
+
+# Units per group in the differential-editing simulation: balanced designs in blues, unequal in oranges.
+cmap_de_size <- c(
+  "2v2" = "#9ECAE1",
+  "3v3" = "#4292C6",
+  "4v4" = "#08519C",
+  "2v3" = "#FEE0B6",
+  "2v4" = "#FDB863",
+  "3v5" = "#B35806"
 )
 
 # ---- Editing-decrease bins (KO vs control) ---------------------------------

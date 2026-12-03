@@ -53,11 +53,15 @@ params.strandedness    = 'auto'  // auto (RSeQC infer_experiment.py), forward, r
 params.percell_analyses      = true    // Step 6; false avoids the memory-heavy SINTO_SPLIT_PERCELL
 params.percell_batch_size    = 500     // Cells per sinto pass in SINTO_SPLIT_PERCELL
 params.percell_calling       = false   // Step 7
-params.percell_aei           = true
+params.percell_aei           = true    // Step 6 per-cell AEI (RNAEditingIndexer); also needs --aei_regions_bed
+params.percell_aei_bam_type  = 'annotatedRmDup'  // Tier split into cells for AEI: annotatedUmiMd on UMI platforms; Smart-seq2 uses its per-cell rmDup BAMs
+params.percell_mpileup       = false   // Step 6 per-cell mpileup of every cell (expensive)
+params.split_engine          = 'samtools'  // goodCells / annotated filter and cell-type split: 'samtools' or 'sinto'; use sinto to resume a run made with sinto. The per-cell split always uses samtools
 params.percell_caller        = null    // Required with percell_calling
 params.percell_bam_type      = null    // Required with percell_calling
 params.percell_chunk_size    = 100     // Cells per RNAEditingIndexer chunk
 params.rnaeditingindexer_path = null
+params.aei_conda             = "${projectDir}/envs/AEI.yml"  // or an existing env prefix: samtools, bedtools, java, python 2.7
 params.aei_genome            = null    // e.g. 'hg38'
 params.aei_regions_bed       = null
 params.aei_snps_bed          = null
@@ -124,6 +128,9 @@ include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_UMIDDUP } from './modules/cel
 include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_UMIMD  } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL  } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_DISC } from './modules/celltype_split'
+include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_AEI } from './modules/celltype_split'
+include { AEI_CHUNK            } from './modules/aei'
+include { AEI_MERGE            } from './modules/aei'
 include { COMPUTE_GOOD_CELLS   } from './modules/goodcells'
 include { MARKDUP_CHROM        } from './modules/dedup'
 include { MARKDUP_GATHER       } from './modules/dedup'
@@ -225,6 +232,12 @@ workflow {
         if (!params.percell_caller)   { error "--percell_calling requires --percell_caller <bcftools|reditools3|gatk|jacusa2|scallele>" }
         if (!params.percell_bam_type) { error "--percell_calling requires --percell_bam_type <sample|sampleRmDup|annotated|...>" }
     }
+    if (toBool(params.percell_analyses) && toBool(params.percell_aei) && params.aei_regions_bed) {
+        def missing_aei = ['rnaeditingindexer_path', 'aei_refseq_bed', 'aei_snps_bed', 'aei_expression_bed'].findAll { !params[it] }
+        if (missing_aei) { error "--percell_aei with --aei_regions_bed also needs: ${missing_aei.collect { '--' + it }.join(', ')} (conf/aei_hg38.config)" }
+    }
+    if (params.split_engine && !(params.split_engine in ['sinto', 'samtools'])) { error "--split_engine must be 'sinto' or 'samtools' (got '${params.split_engine}')" }
+    log.info "split_engine: ${params.split_engine ?: 'samtools'}"
     // ── Parse samplesheet (columns: SAMPLESHEET_SPEC.md) ────────────────
     // Optional columns not in the spec: count_matrix (10x matrix dir; default
     // <bam_prefix>_Solo.out/GeneFull/filtered), qc_barcodes (precomputed goodCells
@@ -479,7 +492,9 @@ workflow {
               (('giremi' in unknown_callers) ? ". GIREMI was removed (human/pm/METHOD_DECISIONS.md)." : '')
     }
     def pc_bam_type_req = toBool(params.percell_calling) ? params.percell_bam_type : null
-    def wants = { String t -> (t in requested_bam_types) || t == pc_bam_type_req }
+    def run_aei = toBool(params.percell_analyses) && toBool(params.percell_aei) && params.aei_regions_bed
+    def aei_bam_type_req = run_aei ? params.percell_aei_bam_type : null
+    def wants = { String t -> (t in requested_bam_types) || t == pc_bam_type_req || t == aei_bam_type_req }
     def wanted_types = known_bam_types.findAll { wants.call(it) }
     def need_coord = wanted_types.findAll { it.endsWith('RmDup') || it.startsWith('recal') }
     if (need_coord && !('coordinate' in requested_dedup_strategies)) {
@@ -1131,27 +1146,94 @@ workflow {
 
     // ── Step 6: Per-cell analyses (barcode platforms only: needs CB tags) ──
     if (toBool(params.percell_analyses)) {
-    ch_barcode_base_bams = ch_base_bams
-        .map { meta, bam, bai -> [ meta.id, meta, bam, bai ] }
-        .combine(
-            ch_barcode_samples.map { meta, bams, bais, annot, called_bc, cell_ids -> [ meta.id, called_bc ?: file('NO_FILE') ] },
-            by: 0
-        )
-        .map { id, meta, bam, bai, called_bc -> [ meta, bam, bai, called_bc ] }
+    if (toBool(params.percell_mpileup)) {
+        ch_barcode_base_bams = ch_base_bams
+            .map { meta, bam, bai -> [ meta.id, meta, bam, bai ] }
+            .combine(
+                ch_barcode_samples.map { meta, bams, bais, annot, called_bc, cell_ids -> [ meta.id, called_bc ?: file('NO_FILE') ] },
+                by: 0
+            )
+            .map { id, meta, bam, bai, called_bc -> [ meta, bam, bai, called_bc ] }
 
-    // Without called barcodes sinto opens one file per background barcode (> 250k in 10x BAMs).
-    SINTO_SPLIT_PERCELL(ch_barcode_base_bams)
-    PERCELL_MPILEUP(
-        SINTO_SPLIT_PERCELL.out.percell_bams,
-        genome_fasta
-    )
-
-    if (params.repeat_annots) {
-        PERCELL_AEI(
+        // Without called barcodes sinto opens one file per background barcode (> 250k in 10x BAMs).
+        SINTO_SPLIT_PERCELL(ch_barcode_base_bams)
+        PERCELL_MPILEUP(
             SINTO_SPLIT_PERCELL.out.percell_bams,
-            file(params.repeat_annots),
             genome_fasta
         )
+    }
+
+    // Per-cell AEI (RNAEditingIndexer), replacing the mpileup-based PERCELL_AEI.
+    if (run_aei) {
+        def aei_bam_type = params.percell_aei_bam_type
+        def aei_sources = [
+            sample: ch_sample, sampleRmDup: ch_sampleRmDup, sampleUmiDup: ch_sampleUmiDup, sampleUmiMd: ch_sampleUmiMd,
+            goodCells: ch_goodCells, goodCellsRmDup: ch_goodCellsRmDup, goodCellsUmiDup: ch_goodCellsUmiDup,
+            goodCellsUmiMd: ch_goodCellsUmiMd, annotated: ch_annotated, annotatedRmDup: ch_annotatedRmDup,
+            annotatedUmiDup: ch_annotatedUmiDup, annotatedUmiMd: ch_annotatedUmiMd
+        ]
+        if (!aei_sources.containsKey(aei_bam_type)) {
+            error "--percell_aei_bam_type must be one of: ${aei_sources.keySet().join(', ')} (got '${aei_bam_type}')"
+        }
+        def ch_aei_strand = ch_strandedness.map { m, s -> [ m.id, s ] }
+
+        // Barcode platforms: split the tier into cells, restricted to annotated (else called) barcodes.
+        ch_aei_split_in = aei_sources[aei_bam_type]
+            .map { meta, bam, bai, label -> [ meta.id, meta, bam, bai ] }
+            .combine(ch_barcode_samples.map { meta, bams, bais, annot, called_bc, cell_ids ->
+                [ meta.id, aei_bam_type.startsWith('annotated') ? annot : (called_bc ?: annot) ] }, by: 0)
+            .map { id, meta, bam, bai, bc -> [ meta, bam, bai, bc ] }
+        SINTO_SPLIT_PERCELL_AEI(ch_aei_split_in)
+        ch_aei_cells = SINTO_SPLIT_PERCELL_AEI.out.percell_bams_bai.map { meta, bams, bais ->
+            def b = (bams instanceof List ? bams : [bams]).sort(false) { f -> f.name }
+            [ meta, b, (bais instanceof List ? bais : [bais]), b.collect { f -> f.name - ~/\.bam$/ } ]
+        }
+
+        // Smart-seq2: the per-cell rmDup BAMs (named by index; cell ids in sheet order).
+        if (aei_bam_type.contains('RmDup') && 'coordinate' in requested_dedup_strategies) {
+            ch_aei_cells = ch_aei_cells.mix(ch_percell_rmdup.map { id, meta, bams, bais, cell_ids, annot ->
+                [ meta, bams, bais, (cell_ids instanceof List ? cell_ids : [cell_ids]) ]
+            })
+        } else {
+            ch_percell_src.subscribe { meta, bams, bais, annot, called_bc, cell_ids ->
+                log.warn "${meta.id}: per-cell AEI for per-cell-BAM platforms needs a RmDup --percell_aei_bam_type and --dedup coordinate; skipped"
+            }
+        }
+
+        ch_aei_chunks = ch_aei_cells
+            .flatMap { meta, bams, bais, names ->
+                def bai_by_name = bais.collectEntries { f -> [ (f.name - ~/\.bai$/): f ] }
+                def cells = [bams, names].transpose()
+                cells.collate(params.percell_chunk_size as int).withIndex().collect { chunk, i ->
+                    [ meta.id, meta, i, chunk.collect { it[0] }, chunk.collect { bai_by_name[it[0].name] }, chunk.collect { it[1] } ]
+                }
+            }
+            .combine(ch_aei_strand, by: 0)
+            .map { id, meta, i, b, bi, names, strand -> [ meta, i, b, bi, names, strand ] }
+
+        AEI_CHUNK(
+            ch_aei_chunks,
+            genome_fasta,
+            file(params.aei_regions_bed),
+            file(params.aei_refseq_bed),
+            file(params.aei_snps_bed),
+            file(params.aei_expression_bed)
+        )
+
+        ch_aei_n_chunks = ch_aei_cells.map { meta, bams, bais, names ->
+            [ meta.id, Math.max(1, Math.ceil(names.size() / (params.percell_chunk_size as double)) as int) ]
+        }
+        ch_aei_merge_in = AEI_CHUNK.out.chunk
+            .map { meta, csv, st -> [ meta.id, meta, csv, st ] }
+            .combine(ch_aei_n_chunks, by: 0)
+            .map { id, meta, csv, st, n -> [ groupKey(id, n), meta, csv, st ] }
+            .groupTuple()
+            .map { key, metas, csvs, sts -> [ key.toString(), metas[0], csvs, sts ] }
+            .combine(ch_for_merge.map { meta, bams, bais, annot, called_bc, cell_ids -> [ meta.id, annot ] }.unique(), by: 0)
+            .combine(ch_aei_strand, by: 0)
+            .map { id, meta, csvs, sts, annot, strand -> [ meta, csvs, sts, annot, aei_bam_type, strand ] }
+        // Per sample only (gzip; collectFile cannot keepHeader on gz): plot_percell_aei.R pools the samples.
+        AEI_MERGE(ch_aei_merge_in)
     }
     }  // end params.percell_analyses
 

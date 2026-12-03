@@ -20,6 +20,16 @@ process SINTO_EXTRACT_QC {
     tuple val(meta), path("${meta.id}_${filter_label}_barcode_coverage.txt"), emit: coverage
 
     script:
+    // split_engine 'sinto' must render the original text exactly, so cached runs keep resuming.
+    def filter_cmd = task.ext.split_engine == 'samtools' ? """samtools view -@ ${task.cpus} -h -b -D CB:<(cut -f1 _filter_barcodes.txt) \\
+        -o ${meta.id}_${filter_label}.bam ${bam}""" : """sinto filterbarcodes \\
+        -b ${bam} \\
+        -c _filter_barcodes.txt \\
+        -p ${task.cpus} \\
+        --outdir .
+
+    mv filtered.bam ${meta.id}_${filter_label}.bam 2>/dev/null || \\
+        samtools view -h -b ${bam} -D CB:<(cut -f1 _filter_barcodes.txt) > ${meta.id}_${filter_label}.bam"""
     """
     #!/bin/bash
     set -euo pipefail
@@ -54,14 +64,7 @@ process SINTO_EXTRACT_QC {
     # Estimate total unique barcodes in the BAM (CB tag) — from the same sample
     N_BAM_BC=\$(nf_head.sh 1000000 samtools view ${bam} | grep -oP 'CB:Z:\\K[^\\t]+' | sort -u | grep -cv '^-\$' || echo 0)
 
-    sinto filterbarcodes \\
-        -b ${bam} \\
-        -c _filter_barcodes.txt \\
-        -p ${task.cpus} \\
-        --outdir .
-
-    mv filtered.bam ${meta.id}_${filter_label}.bam 2>/dev/null || \\
-        samtools view -h -b ${bam} -D CB:<(cut -f1 _filter_barcodes.txt) > ${meta.id}_${filter_label}.bam
+    ${filter_cmd}
 
     samtools index ${meta.id}_${filter_label}.bam
     N_RETAINED_READS=\$(samtools view -c ${meta.id}_${filter_label}.bam)
@@ -95,6 +98,16 @@ process SINTO_EXTRACT_CELLTYPE {
     script:
     // celltype_annot is a 2-column TSV: barcode \t celltype
     def min_ct = (params.min_celltype_cells ?: 0) as int
+    // split_engine 'sinto' must render the original text exactly, so cached runs keep resuming.
+    // samtools: one `view -D` pass per cell type, in parallel; writes <celltype>.bam like sinto.
+    def split_cmd = task.ext.split_engine == 'samtools' ? """mkdir -p _ct_bc
+    awk -F'\\t' '{print \$1 > ("_ct_bc/" \$2 ".txt")}' _clean_annot.tsv
+    ls _ct_bc | sed 's/\\.txt\$//' | xargs -P ${task.cpus} -I{} samtools view -h -b -D CB:"_ct_bc/{}.txt" -o "{}.bam" ${bam}
+    rm -rf _ct_bc""" : """sinto filterbarcodes \\
+        -b ${bam} \\
+        -c _clean_annot.tsv \\
+        --outdir . \\
+        -p ${task.cpus}"""
     """
     #!/bin/bash
     set -euo pipefail
@@ -159,11 +172,7 @@ process SINTO_EXTRACT_CELLTYPE {
     echo "Barcode spot-check: \$N_OVERLAP / \$N_ANNOT_BC annotation barcodes found in BAM sample"
     rm -f _bam_sample_bcs.txt
 
-    sinto filterbarcodes \\
-        -b ${bam} \\
-        -c _clean_annot.tsv \\
-        --outdir . \\
-        -p ${task.cpus}
+    ${split_cmd}
 
     # sinto names output as <celltype>.bam; rename for clarity and index
     # Skip the input BAM and annotation file (staged by Nextflow in the same directory)
@@ -192,7 +201,7 @@ process SINTO_EXTRACT_CELLTYPE {
 process SINTO_SPLIT_PERCELL {
     tag { "${meta.id}" }
     label 'process_high'
-    // cpus / memory: nextflow.config (sinto's per-cell file handles scale RAM with cpus).
+    // cpus / memory: nextflow.config (samtools split holds one BGZF buffer per cell: ~2.7 GB for 3,222 cells).
     errorStrategy { task.exitStatus in [137, 140, 143, 104, 71] ? 'retry' : 'terminate' }
     maxRetries 2
     publishDir { "${params.outdir}/${meta.id}/04_percell_bams" }, mode: 'copy'
@@ -202,6 +211,7 @@ process SINTO_SPLIT_PERCELL {
 
     output:
     tuple val(meta), path("percell/*.bam"), emit: percell_bams
+    tuple val(meta), path("percell/*.bam"), path("percell/*.bam.bai"), emit: percell_bams_bai
 
     script:
     // Restrict to the called barcodes when given: the sample BAM holds many
@@ -212,32 +222,20 @@ process SINTO_SPLIT_PERCELL {
     mkdir percell
 
     if [ "${barcodes}" != "NO_FILE" ] && [ -s "${barcodes}" ]; then
-        cut -f1 "${barcodes}" | sed 's/[[:space:]]*\$//' | grep -v '^\$' | sort -u \\
-            | awk '{print \$1"\\t"\$1}' > _percell_barcodes.txt
+        cut -f1 "${barcodes}" | sed 's/[[:space:]]*\$//' | grep -v '^\$' | sort -u > _percell_barcodes.txt
     else
-        samtools view ${bam} | grep -oP 'CB:Z:\\K[^\\t]+' | sort -u | awk '{print \$1"\\t"\$1}' > _percell_barcodes.txt
+        samtools view ${bam} | grep -oP 'CB:Z:\\K[^\\t]+' | sort -u > _percell_barcodes.txt
     fi
+    N_CELL=\$(wc -l < _percell_barcodes.txt)
+    echo "Per-cell split: \$N_CELL cells"
 
-    # sinto keeps one open output per cell per worker (1 MiB buffer each), so thousands of cells in one pass
-    # exhaust memory and a killed worker hangs the pool until walltime. Split in batches; each pass reads the BAM.
-    split -l ${params.percell_batch_size} -d -a 5 _percell_barcodes.txt _percell_batch_
-    N_BATCH=\$(ls _percell_batch_* | wc -l)
-    echo "Per-cell split: \$(wc -l < _percell_barcodes.txt) cells in \$N_BATCH batches of <= ${params.percell_batch_size}"
-    for b in _percell_batch_*; do
-        sinto filterbarcodes \\
-            -b ${bam} \\
-            -c \$b \\
-            --outdir percell \\
-            -p ${task.cpus}
-    done
+    # One pass over the coordinate-sorted BAM; outputs stay sorted. Same reads per cell as the former sinto
+    # filterbarcodes split (jzlxv3, 3,222 cells: 16 min vs 3 h). Threaded split (-@ / --write-index) deadlocked
+    # with thousands of outputs, so it runs single-threaded and the BAMs are indexed afterwards.
+    samtools view -u -D CB:_percell_barcodes.txt ${bam} \\
+        | samtools split -d CB -M \$((N_CELL + 10)) -f 'percell/%!.%.' -u _no_cb.bam -
+    rm -f _percell_barcodes.txt _no_cb.bam
 
-    rm -f _percell_barcodes.txt _percell_batch_*
-
-    # Sort and index each per-cell BAM
-    for f in percell/*.bam; do
-        samtools sort -o \${f}.sorted \$f
-        mv \${f}.sorted \$f
-        samtools index \$f
-    done
+    find percell -name '*.bam' | xargs -r -P ${task.cpus} -n 50 samtools index -M
     """
 }

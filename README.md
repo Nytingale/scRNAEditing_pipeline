@@ -103,7 +103,12 @@ mamba create -n cellsnp --file envs/cellsnp.linux-64.lock.txt
 
 # cutadapt (Smart-seq2 TSO trimming with --remap)
 mamba create -n cutadapt --file envs/cutadapt.linux-64.lock.txt
+
+# per-cell AEI (optional): samtools, bedtools, Java and Python 2.7 for RNAEditingIndexer
+mamba create -n AEI --file envs/AEI.linux-64.lock.txt
 ```
+
+Per-cell AEI also needs [RNAEditingIndexer](https://github.com/a2iEditing/RNAEditingIndexer) (we used commit `80ab14a`), built as its README describes, with its human resources (`Resources/`). Set its location in `conf/aei_hg38.config` and add `-c conf/aei_hg38.config --aei_conda "$CONDA_BASE/envs/AEI"` to the run. The AEI environment is not in the container image, so per-cell AEI needs the conda profile.
 
 `install_r_packages.R` installs 15 packages at the versions used (`envs/scRNAEditing.r_packages.tsv`, e.g. Seurat 5.5.1, data.table 1.18.6.1, DoubletFinder from a fixed GitHub commit) and stops if any version differs. It compiles from source with the compilers in the environment, which took about 6 minutes in our test.
 
@@ -268,8 +273,6 @@ This masking is optional and may not be needed with newer tool versions. If in d
 | `--main_chroms` | null | One chromosome name per line; restricts analysis to these chromosomes |
 | `--refseq_bed` | null | RefSeq BED12 for strandedness inference |
 | `--rediportal` | null | REDIportal VCF (human); writes `summary/rediportal_overlap.tsv` (known vs novel sites) |
-| `--repeat_annots` | null | Repeat element BED for per-cell AEI calculation |
-
 ### BAM processing
 
 | Parameter | Default | Description |
@@ -287,6 +290,7 @@ This masking is optional and may not be needed with newer tool versions. If in d
 | `--dedup` | `none,coordinate` | Comma-separated dedup strategies: `none`, `coordinate` (GATK MarkDuplicates), `umi` (umi_tools), `umimd` (UMI-aware MarkDuplicates). RmDup types need `coordinate`, UmiDup types need `umi`, UmiMd types need `umimd` |
 | `--dedup_cell_tag` | `CR` | Cell barcode tag for dedup grouping: `CR` (raw; recommended) or `CB` (corrected; reads with `CB:Z:-` are dropped) |
 | `--umi_seed` | `8787` | umi_tools `--random-seed`. STAR gives every unique read MAPQ 255, so umi_tools keeps a random read from each duplicate group; the seed makes the pick reproducible |
+| `--split_engine` | samtools | Tool for the goodCells / annotated filters and the cell-type split: `samtools` or `sinto`. Both keep the same reads (sinto wrote a few reads twice); samtools was about 7x faster. Use `sinto` to `-resume` a run whose splits were made with sinto, so they stay cached |
 | `--split_by_celltype` | false | Each cell type becomes its own sample (`<sample>__<celltype>`) and runs the full sample-level matrix; use sample-level `--bam_types` |
 | `--min_celltype_cells` | 0 | With `--split_by_celltype`, drop cell types with fewer cells (0 = keep all) |
 | `--mito_chr` | auto from GTF | Mitochondrial chromosome name(s), comma-separated; overrides auto-detection. Auto-detection finds only the GTF chromosome names `chrM`, `chrMT`, `MT`, `M`, `mitochondrion_genome`, `chrMito`, `mito` or any name containing "mito" (case-insensitive). For any other name (for example a RefSeq accession such as `NC_012920.1`) the run does not stop: goodCells QC warns "No mitochondrial chromosomes detected in GTF; pct_mt will be 0", every cell gets 0% mitochondrial reads and `--qc_max_pct_mt` removes nothing. **Set `--mito_chr <name>` yourself for such genomes** |
@@ -339,13 +343,15 @@ This masking is optional and may not be needed with newer tool versions. If in d
 
 | Parameter | Default | Description |
 |---|---|---|
-| `--percell_analyses` | true | Per-cell split + mpileup / AEI (barcode platforms). Set false for caller-comparison runs (the split is memory-heavy) |
-| `--percell_batch_size` | 500 | Cells per sinto pass in the per-cell split. sinto holds one open output per cell per CPU, so memory grows with this value; each pass reads the whole BAM |
+| `--percell_analyses` | true | Per-cell steps: per-cell mpileup (`--percell_mpileup`) and per-cell AEI (`--percell_aei`). Set false to skip both |
+| `--percell_mpileup` | false | Split every cell of the sample BAM (one `samtools split` pass) and pile up each cell. Expensive with many cells |
 | `--percell_calling` | false | Per-cell discovery: run one caller on every cell of one BAM type |
 | `--percell_caller` | null | Required with `--percell_calling`: `bcftools`, `reditools3`, `gatk`, `jacusa2` or `scallele` |
 | `--percell_bam_type` | null | Required with `--percell_calling`: a sample-, goodCells- or annotated-level BAM type |
-| `--percell_aei` | true | Per-cell AEI with RNAEditingIndexer |
-| `--percell_chunk_size` | 100 | Cells per RNAEditingIndexer chunk |
+| `--percell_aei` | true | Per-cell AEI with RNAEditingIndexer; runs only when `--aei_regions_bed` is set (e.g. `-c conf/aei_hg38.config`). Writes one row per cell, with the cells the indexer could not process marked as failed and the reason |
+| `--percell_aei_bam_type` | annotatedRmDup | BAM type split into cells for AEI: `annotatedUmiMd` on UMI platforms (needs `--dedup umimd`). Smart-seq2 uses its per-cell RmDup BAMs (needs `--dedup coordinate`) |
+| `--percell_chunk_size` | 100 | Cells per RNAEditingIndexer chunk (100 cells: about 25 min and 12-14 GB at 4 cpus) |
+| `--aei_conda` | `envs/AEI.yml` | conda profile: AEI environment (prefix or file) |
 | `--rnaeditingindexer_path`, `--aei_genome`, `--aei_regions_bed`, `--aei_snps_bed`, `--aei_refseq_bed`, `--aei_expression_bed` | null | RNAEditingIndexer install and custom inputs |
 
 ### Strand modes
@@ -482,13 +488,13 @@ results/
 │   │   ├── jacusa2/{bam_type}/     # JACUSA2 call-1 output
 │   │   ├── scallele/{bam_type}/    # SNV TSV + raw VCF + read-cluster table (opt-in)
 │   │   └── cellsnp/{bam_type}/     # Cellsnp-lite bulk pileup TSV (opt-in)
-│   ├── 03_celltype_bams/           # Per-celltype BAMs
+│   ├── 03_celltype_bams/{bam_type}/ # Per-celltype BAMs, one folder per celltype BAM type
 │   ├── 04_filtered/
 │   │   └── {caller}/{bam_type}/{strand_mode}/snp_{off,on}/
 │   │                               # Filtered sites (pre100 and final), stepwise counts, metrics
-│   ├── 04_percell_bams/            # Per-cell BAMs
-│   ├── 05_percell_variants/        # Per-cell pileups
-│   ├── 05_percell_aei/             # Per-cell Alu Editing Index
+│   ├── 04_percell_bams/            # Per-cell BAMs (--percell_mpileup)
+│   ├── 05_percell_variants/        # Per-cell pileups (--percell_mpileup)
+│   ├── 05_percell_aei/             # Per-cell Alu Editing Index, one row per cell
 │   └── 06_percell_discovery/       # Per-cell discovery (--percell_calling)
 ├── summary/
 │   ├── all_run_metrics.tsv         # One row per configuration
@@ -552,7 +558,7 @@ Measured on a Slurm cluster with the resources in `nextflow.config`, counting on
 | scAllele (one task per chromosome) | 0.03-1.2 h | 9.1 h | with one worker; 8 workers (default) were 2.3-3.7x faster |
 | Downstream filtering | under 0.1 h | 7.1 h | per BAM type x caller x strand mode |
 
-So a full dataset with the default callers finishes in about half a day to a day when slots are free. scAllele is the slowest caller and sets the wall time when requested: on the octopus samples (2.3 Gb genome, BAMs of about 40 GB), single scAllele tasks on the long chromosomes were on course for 3-5 days with one worker. The per-cell steps (`--percell_analyses`, on by default) add time that grows with the number of cells: on the octopus test, 10.9 h to split 14,883 cells (slow there because the octopus BAM header lists 145,327 scaffolds, which is written into every per-cell BAM) and 13.2 h for the per-cell mpileup. Set `--percell_analyses false` when per-cell output is not needed.
+So a full dataset with the default callers finishes in about half a day to a day when slots are free. scAllele is the slowest caller and sets the wall time when requested: on the octopus samples (2.3 Gb genome, BAMs of about 40 GB), single scAllele tasks on the long chromosomes were on course for 3-5 days with one worker. The per-cell steps add time that grows with the number of cells. The per-cell split is one `samtools split` pass (3,222 cells of a 10x v3 sample: 16 min, against 3 h with sinto before). Per-cell AEI takes about 25 min per 100 cells at 4 cpus, in parallel over chunks. The per-cell mpileup (`--percell_mpileup`, off by default) took 13.2 h on the octopus test (14,883 cells).
 
 ## Resource tracing
 
@@ -575,12 +581,21 @@ Versions used for the benchmark, all in the container and the lock files:
 | STAR | 2.7.11b |
 | umi_tools | 1.1.6 |
 | sinto | 0.9.0 |
+| RNAEditingIndexer | commit `80ab14a`, not in the container (AEI environment: samtools 1.18, bedtools 2.31.1, OpenJDK 11, Python 2.7) |
 | RSeQC | 5.0.5 |
 | Python | 3.11.16 (scAllele: 3.10.21) |
 | R | 4.5.2; data.table 1.18.6.1, GenomicRanges 1.62.1, Seurat 5.5.1, ggplot2 4.0.3 |
 
 The complete package lists are `envs/*.linux-64.lock.txt`, `envs/scAllele.pip.txt` and `envs/scRNAEditing.r_packages.tsv`.
 
-## Differential editing (separate)
+## Differential-editing simulation
 
-Differential editing analysis is not part of this pipeline. It will be provided as a separate Nextflow pipeline, together with its simulation benchmark, in this repository.
+`diffedit_sim.nf` is a separate workflow that benchmarks differential-editing tests on real data. Its units are donor x cell-type pseudobulk BAMs (`--units`), or pseudo-replicates made by splitting each donor's cells of a cell type into random subsets (`--pseudorep_input`, for datasets with few donors). Each simulated design draws two groups of units and plants known editing differences at a fraction of the candidate sites (`--sites`) by thinning the group B reads; the spiked reads are re-counted with the pipeline pileup. Every design is then tested with REDIT-LLR, Wilcoxon, limma and pooled Fisher (`analysis/diff_editing/scripts/`) and with JACUSA2 call-2 on the same reads, and the results are scored for type I error, FDR and recall.
+
+```bash
+nextflow run diffedit_sim.nf -profile conda,slurm -c conf/slurm.config \
+    --units units.csv --sites sites.tsv --genome_fasta genome.fa \
+    --outdir results_diffedit/<dataset> --label <dataset>
+```
+
+The input formats and all options are described at the top of `diffedit_sim.nf`. Combining tests is a second stage: once the individual tests have been evaluated, rerun with `-resume` and `--combine` naming two or more of `redit`, `wilcoxon` and `limma`. This adds their Cauchy combination and their union and intersection. It uses the main environment. `REDIT_LLR.R` is from [REDITs](https://github.com/gxiaolab/REDITs) (Tran, Zhou & Xiao 2020), unchanged.
