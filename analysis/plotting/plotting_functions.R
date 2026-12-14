@@ -191,8 +191,10 @@ neutral_colour <- "grey40"
 # Filter outcome of a site in schematics (kept vs removed)
 cmap_filter_keep <- c(Kept = "#0072B2", Removed = "#D55E00")
 
-# Subsampling seeds of the sequential subsampling (Figure 2g); vermillion is left for the plateau line
+# Subsampling seeds of the sequential subsampling (Figure 2g), and the red of its plateau line and label
+# (no green on that figure, so red is CVD-safe there)
 cmap_seqsub_seed <- c("3636" = "#0072B2", "8787" = "#E69F00", "1919" = "#CC79A7")
+seqsub_plateau_colour <- "#E41A1C"
 
 # KO ground-truth coverage gates
 cmap_gate <- c("Power-gated" = "#0072B2", "Depth-gated" = "#E69F00")
@@ -596,6 +598,70 @@ cmap_teratoma_celltype <- c(
   HSC                     = "#7A1F72",   # plum
   Erythrocyte             = "#E9B3E4"    # pale lilac
 )
+
+# ── Lung TME (Qian 2020), from the original 16_diff_editing/plotting_helpers.R ──
+# Region codes: N = normal, O = border (tumour edge), M = middle, I = core.
+regionName_map <- c("N" = "Normal", "O" = "Border", "M" = "Middle", "I" = "Core")
+
+# colorspace::darken(original, 0.2) (HCL; 2026-12-12) so the light colours (Mast cell, Fibroblast) are visible as lines.
+# Original: forestgreen, #ed6700, #F3952F, #F9CA17, #fff28f, #153596, #618ECA, #ADE8FF, grey25, #ADADAD.
+cmap_celltypes_all <- c(
+  "Erythroblast" = "#037003",
+  "B cell"       = "#B8531D",
+  "T cell"       = "#C3730A",
+  "Myeloid"      = "#C39E02",
+  "Mast cell"    = "#CABD45",
+  "Alveolar"     = "#002985",
+  "Endothelial"  = "#4E709E",
+  "Fibroblast"   = "#6EB8D1",
+  "Epithelial"   = "#343434",
+  "Cancer"       = "#888888"
+)
+cmap_celltypes <- cmap_celltypes_all[names(cmap_celltypes_all) != "Erythroblast"]
+
+cmap_broad_groups <- c(
+  "Common"            = "grey",
+  "Non-immune"        = "#618ECA",
+  "Stroma"            = "#618ECA",
+  "Epithelial/Cancer" = "grey30",
+  "Immune"            = "#F3952F"
+)
+
+cmap_regions <- c(
+  "N" = "#fde0dd", "O" = "#fa9fb5", "M" = "#c51b8a", "I" = "#7a0177",
+  "Normal" = "#fde0dd", "Border" = "#fa9fb5", "Middle" = "#c51b8a", "Core" = "#7a0177"
+)
+cmap_2regions <- c("Distal" = "#fa9fb5", "Core" = "#7a0177")
+cmap_region_transitions <- c("NB" = "skyblue1", "BM" = "#0099FF", "MC" = "steelblue4")
+
+cmap_samples <- c(
+  "S3" = "#7FC97F", "S4" = "#BEAED4", "S5" = "#FDC086",
+  "S6" = "indianred1", "S7" = "#386CB0", "S8" = "#B03060"
+)
+
+# Z-score heatmaps: colorspace::diverging_hcl(3, h = c(240, 0), c = 100, l = c(50, 70)) ends, white centre, +-4.
+cmap_lung_z <- c(low = "#0083D8", mid = "white", high = "#D33F6A")
+lung_z_limits <- c(-4, 4)
+cmap_lung_na <- "grey80"
+# Adjusted GVIF levels (PERMANOVA covariate redundancy); original used light green / yellow / red-orange.
+cmap_gvif <- c(Low = "#deebf7", Moderate = "#ffffbf", High = "#fc8d59")
+cmap_permanova_bar <- "grey35"
+cmap_motif_seq <- c(Unedited = "#6baed6", Edited = "#08519c", Background = "grey70")
+cmap_motif_bg <- c("Genic + dsRNA + Alu position + GC" = "#08519c", "Genic + dsRNA + Alu + GC" = "#3182bd",
+                   "Genic + dsRNA + GC" = "#6baed6", "Genic + GC (original)" = "#E69F00")
+cmap_permanova_terms <- c(CellType = "#0072B2", Region = "#E69F00", AEI = "#CC79A7", ADAR1 = "#56B4E9", ADAR2 = "grey50")
+
+# Revision unit labels (core / edge / middle / normal; B_cell, EC, ...) -> original display names.
+tidy_region_names <- function(x) {
+  unname(c(normal = "Normal", edge = "Border", middle = "Middle", core = "Core", regionName_map)[x])
+}
+tidy_celltype_names <- function(string) {
+  string <- gsub("^EC", "Endothelial", string)
+  string <- gsub("EC_", "Endothelial_", string)
+  string <- gsub("_", " ", string)
+  string <- gsub(" EC", " Endothelial", string)
+  string
+}
 
 # Guide-resolved teratoma CRISPR arms (Dailamy 2024 / GSE248941).
 cmap_gt_arm <- c(

@@ -13,6 +13,7 @@ params.outdir          = 'results'
 params.genome_fasta    = null
 params.genome_gtf      = null
 params.star_index      = null
+params.star_index_lane = null    // per-lane override "lane_id:/abs/index[,lane_id:/abs/index]" for runs whose cDNA length differs
 params.snp_file        = null    // Known SNPs: RData (GRanges, preferred) or BED
 params.known_sites_vcf = null    // GATK BQSR known sites (null = no recalibration)
 params.strand_annots   = null
@@ -126,6 +127,19 @@ include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_PERLANE } from './modules/cel
 include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_RMDUP  } from './modules/celltype_split'
 include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_UMIDDUP } from './modules/celltype_split'
 include { SINTO_EXTRACT_CELLTYPE as SINTO_CELLTYPE_UMIMD  } from './modules/celltype_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_GOOD_CELLS        } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_GOOD_CELLS_RMDUP  } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_GOOD_CELLS_UMIDUP } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_GOOD_CELLS_UMIMD  } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_ANNOTATED         } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_ANNOTATED_RMDUP   } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_ANNOTATED_UMIDDUP } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_QC as SAMTOOLS_ANNOTATED_UMIMD   } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_CELLTYPE } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_CELLTYPE as SAMTOOLS_CELLTYPE_PERLANE } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_CELLTYPE as SAMTOOLS_CELLTYPE_RMDUP   } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_CELLTYPE as SAMTOOLS_CELLTYPE_UMIDDUP } from './modules/samtools_split'
+include { SAMTOOLS_EXTRACT_CELLTYPE as SAMTOOLS_CELLTYPE_UMIMD   } from './modules/samtools_split'
 include { SINTO_SPLIT_PERCELL  } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_DISC } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_AEI } from './modules/celltype_split'
@@ -237,7 +251,11 @@ workflow {
         if (missing_aei) { error "--percell_aei with --aei_regions_bed also needs: ${missing_aei.collect { '--' + it }.join(', ')} (conf/aei_hg38.config)" }
     }
     if (params.split_engine && !(params.split_engine in ['sinto', 'samtools'])) { error "--split_engine must be 'sinto' or 'samtools' (got '${params.split_engine}')" }
-    log.info "split_engine: ${params.split_engine ?: 'samtools'}"
+    // Engine choice lives here, not in the processes: anything a script block reads (params, task.ext) enters the
+    // task hash.
+    def split_engine = params.split_engine ?: 'samtools'
+    log.info "split_engine: ${split_engine}"
+    def splitIn = { engine, ch -> engine == split_engine ? ch : Channel.empty() }
     // ── Parse samplesheet (columns: SAMPLESHEET_SPEC.md) ────────────────
     // Optional columns not in the spec: count_matrix (10x matrix dir; default
     // <bam_prefix>_Solo.out/GeneFull/filtered), qc_barcodes (precomputed goodCells
@@ -413,9 +431,10 @@ workflow {
         ch_lane_for_ct = ch_lane_bams.map { meta, bam, bai, annot, called_bc, cell_id ->
             [ meta + [ id: (meta.lane_id ?: meta.id), arm: meta.id ], bam, bai, annot ]
         }
-        SINTO_CELLTYPE_PERLANE(ch_lane_for_ct)
+        SINTO_CELLTYPE_PERLANE(splitIn.call('sinto', ch_lane_for_ct))
+        SAMTOOLS_CELLTYPE_PERLANE(splitIn.call('samtools', ch_lane_for_ct))
 
-        ch_ct_frags = SINTO_CELLTYPE_PERLANE.out.celltype_bams.flatMap { meta, bam_list, bai_list ->
+        ch_ct_frags = SINTO_CELLTYPE_PERLANE.out.celltype_bams.mix(SAMTOOLS_CELLTYPE_PERLANE.out.celltype_bams).flatMap { meta, bam_list, bai_list ->
             def bams = bam_list instanceof List ? bam_list : [bam_list]
             def bais = bai_list instanceof List ? bai_list : [bai_list]
             [bams, bais].transpose().collect { b, bi ->
@@ -673,8 +692,9 @@ workflow {
         .map { meta, bam, bai, annot, called_bc, cell_ids -> [ meta.id, meta, bam, bai ] }
         .combine(ch_good_bc, by: 0)
         .map { id, meta, bam, bai, bc -> [ meta, bam, bai, bc, 'goodCells' ] }
-    SINTO_GOOD_CELLS(gate.call(['goodCells'], ch_for_called_sinto))
-    ch_goodCells_sinto = SINTO_GOOD_CELLS.out.bam.map { meta, bam, bai ->
+    SINTO_GOOD_CELLS(splitIn.call('sinto', gate.call(['goodCells'], ch_for_called_sinto)))
+    SAMTOOLS_GOOD_CELLS(splitIn.call('samtools', gate.call(['goodCells'], ch_for_called_sinto)))
+    ch_goodCells_sinto = SINTO_GOOD_CELLS.out.bam.mix(SAMTOOLS_GOOD_CELLS.out.bam).map { meta, bam, bai ->
         [ meta, bam, bai, 'goodCells' ]
     }
 
@@ -703,7 +723,8 @@ workflow {
             )
             .combine(ch_good_bc, by: 0)
             .map { id, meta, bam, bai, bc -> [ meta, bam, bai, bc, 'goodCellsRmDup' ] }
-        SINTO_GOOD_CELLS_RMDUP(gate.call(['goodCellsRmDup'], ch_coord_with_called))
+        SINTO_GOOD_CELLS_RMDUP(splitIn.call('sinto', gate.call(['goodCellsRmDup'], ch_coord_with_called)))
+        SAMTOOLS_GOOD_CELLS_RMDUP(splitIn.call('samtools', gate.call(['goodCellsRmDup'], ch_coord_with_called)))
         SELECTIVE_MERGE_RMDUP(gate.call(['goodCellsRmDup'],
             ch_percell_rmdup
                 .map { id, meta, bams, bais, cell_ids, annot -> [ id, meta, bams, bais, cell_ids ] }
@@ -711,7 +732,7 @@ workflow {
                 .map { id, meta, bams, bais, cell_ids, bc ->
                     [ meta, bams, bais, cell_ids, bc, 'goodCellsRmDup', 'filter' ]
                 }))
-        ch_goodCellsRmDup = SINTO_GOOD_CELLS_RMDUP.out.bam
+        ch_goodCellsRmDup = SINTO_GOOD_CELLS_RMDUP.out.bam.mix(SAMTOOLS_GOOD_CELLS_RMDUP.out.bam)
             .map { meta, bam, bai -> [ meta, bam, bai, 'goodCellsRmDup' ] }
             .mix(SELECTIVE_MERGE_RMDUP.out.bam.map { meta, bam, bai ->
                 [ meta, bam instanceof List ? bam[0] : bam, bai instanceof List ? bai[0] : bai, 'goodCellsRmDup' ]
@@ -730,8 +751,9 @@ workflow {
             )
             .combine(ch_good_bc, by: 0)
             .map { id, meta, bam, bai, bc -> [ meta, bam, bai, bc, 'goodCellsUmiDup' ] }
-        SINTO_GOOD_CELLS_UMIDUP(gate.call(['goodCellsUmiDup'], ch_umi_with_called))
-        ch_goodCellsUmiDup = SINTO_GOOD_CELLS_UMIDUP.out.bam.map { meta, bam, bai ->
+        SINTO_GOOD_CELLS_UMIDUP(splitIn.call('sinto', gate.call(['goodCellsUmiDup'], ch_umi_with_called)))
+        SAMTOOLS_GOOD_CELLS_UMIDUP(splitIn.call('samtools', gate.call(['goodCellsUmiDup'], ch_umi_with_called)))
+        ch_goodCellsUmiDup = SINTO_GOOD_CELLS_UMIDUP.out.bam.mix(SAMTOOLS_GOOD_CELLS_UMIDUP.out.bam).map { meta, bam, bai ->
             [ meta, bam, bai, 'goodCellsUmiDup' ]
         }
     } else {
@@ -748,8 +770,9 @@ workflow {
             )
             .combine(ch_good_bc, by: 0)
             .map { id, meta, bam, bai, bc -> [ meta, bam, bai, bc, 'goodCellsUmiMd' ] }
-        SINTO_GOOD_CELLS_UMIMD(gate.call(['goodCellsUmiMd'], ch_umimd_with_called))
-        ch_goodCellsUmiMd = SINTO_GOOD_CELLS_UMIMD.out.bam.map { meta, bam, bai ->
+        SINTO_GOOD_CELLS_UMIMD(splitIn.call('sinto', gate.call(['goodCellsUmiMd'], ch_umimd_with_called)))
+        SAMTOOLS_GOOD_CELLS_UMIMD(splitIn.call('samtools', gate.call(['goodCellsUmiMd'], ch_umimd_with_called)))
+        ch_goodCellsUmiMd = SINTO_GOOD_CELLS_UMIMD.out.bam.mix(SAMTOOLS_GOOD_CELLS_UMIMD.out.bam).map { meta, bam, bai ->
             [ meta, bam, bai, 'goodCellsUmiMd' ]
         }
     } else {
@@ -760,8 +783,9 @@ workflow {
     ch_for_annot_sinto = ch_raw_barcode.map { meta, bam, bai, annot, called_bc, cell_ids ->
         [ meta, bam, bai, annot, 'annotated' ]
     }
-    SINTO_ANNOTATED(gate.call(['annotated'], ch_for_annot_sinto))
-    ch_annotated_sinto = SINTO_ANNOTATED.out.bam.map { meta, bam, bai ->
+    SINTO_ANNOTATED(splitIn.call('sinto', gate.call(['annotated'], ch_for_annot_sinto)))
+    SAMTOOLS_ANNOTATED(splitIn.call('samtools', gate.call(['annotated'], ch_for_annot_sinto)))
+    ch_annotated_sinto = SINTO_ANNOTATED.out.bam.mix(SAMTOOLS_ANNOTATED.out.bam).map { meta, bam, bai ->
         [ meta, bam, bai, 'annotated' ]
     }
 
@@ -784,12 +808,13 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot, 'annotatedRmDup' ] }
-        SINTO_ANNOTATED_RMDUP(gate.call(['annotatedRmDup'], ch_coord_with_annot))
+        SINTO_ANNOTATED_RMDUP(splitIn.call('sinto', gate.call(['annotatedRmDup'], ch_coord_with_annot)))
+        SAMTOOLS_ANNOTATED_RMDUP(splitIn.call('samtools', gate.call(['annotatedRmDup'], ch_coord_with_annot)))
         SELECTIVE_MERGE_ANNOT_RMDUP(gate.call(['annotatedRmDup'],
             ch_percell_rmdup.map { id, meta, bams, bais, cell_ids, annot ->
                 [ meta, bams, bais, cell_ids, annot, 'annotatedRmDup', 'filter' ]
             }))
-        ch_annotatedRmDup = SINTO_ANNOTATED_RMDUP.out.bam
+        ch_annotatedRmDup = SINTO_ANNOTATED_RMDUP.out.bam.mix(SAMTOOLS_ANNOTATED_RMDUP.out.bam)
             .map { meta, bam, bai -> [ meta, bam, bai, 'annotatedRmDup' ] }
             .mix(SELECTIVE_MERGE_ANNOT_RMDUP.out.bam.map { meta, bam, bai ->
                 [ meta, bam instanceof List ? bam[0] : bam, bai instanceof List ? bai[0] : bai, 'annotatedRmDup' ]
@@ -807,8 +832,9 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot, 'annotatedUmiDup' ] }
-        SINTO_ANNOTATED_UMIDDUP(gate.call(['annotatedUmiDup'], ch_umi_with_annot))
-        ch_annotatedUmiDup = SINTO_ANNOTATED_UMIDDUP.out.bam.map { meta, bam, bai ->
+        SINTO_ANNOTATED_UMIDDUP(splitIn.call('sinto', gate.call(['annotatedUmiDup'], ch_umi_with_annot)))
+        SAMTOOLS_ANNOTATED_UMIDDUP(splitIn.call('samtools', gate.call(['annotatedUmiDup'], ch_umi_with_annot)))
+        ch_annotatedUmiDup = SINTO_ANNOTATED_UMIDDUP.out.bam.mix(SAMTOOLS_ANNOTATED_UMIDDUP.out.bam).map { meta, bam, bai ->
             [ meta, bam, bai, 'annotatedUmiDup' ]
         }
     } else {
@@ -824,8 +850,9 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot, 'annotatedUmiMd' ] }
-        SINTO_ANNOTATED_UMIMD(gate.call(['annotatedUmiMd'], ch_umimd_with_annot))
-        ch_annotatedUmiMd = SINTO_ANNOTATED_UMIMD.out.bam.map { meta, bam, bai ->
+        SINTO_ANNOTATED_UMIMD(splitIn.call('sinto', gate.call(['annotatedUmiMd'], ch_umimd_with_annot)))
+        SAMTOOLS_ANNOTATED_UMIMD(splitIn.call('samtools', gate.call(['annotatedUmiMd'], ch_umimd_with_annot)))
+        ch_annotatedUmiMd = SINTO_ANNOTATED_UMIMD.out.bam.mix(SAMTOOLS_ANNOTATED_UMIMD.out.bam).map { meta, bam, bai ->
             [ meta, bam, bai, 'annotatedUmiMd' ]
         }
     } else {
@@ -834,10 +861,12 @@ workflow {
 
     // ── 3g. Cell-type BAMs (one BAM per cell type) ───────────────────────
 
-    SINTO_EXTRACT_CELLTYPE(gate.call(['celltype'], ch_ct_source.map { meta, bam, bai, annot, called_bc, cell_ids ->
+    ch_ct_in = gate.call(['celltype'], ch_ct_source.map { meta, bam, bai, annot, called_bc, cell_ids ->
         [ meta, bam, bai, annot ]
-    }))
-    ch_celltype_sinto = flattenCelltype(SINTO_EXTRACT_CELLTYPE.out.celltype_bams, 'celltype')
+    })
+    SINTO_EXTRACT_CELLTYPE(splitIn.call('sinto', ch_ct_in))
+    SAMTOOLS_EXTRACT_CELLTYPE(splitIn.call('samtools', ch_ct_in))
+    ch_celltype_sinto = flattenCelltype(SINTO_EXTRACT_CELLTYPE.out.celltype_bams.mix(SAMTOOLS_EXTRACT_CELLTYPE.out.celltype_bams), 'celltype')
 
     ch_for_ct_selmerge = ch_percell_src.map { meta, bams, bais, annot, called_bc, cell_ids ->
         [ meta, bams, bais, cell_ids, annot, 'celltype', 'celltype' ]
@@ -856,12 +885,13 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot ] }
-        SINTO_CELLTYPE_RMDUP(gate.call(['celltypeRmDup'], ch_coord_for_ct))
+        SINTO_CELLTYPE_RMDUP(splitIn.call('sinto', gate.call(['celltypeRmDup'], ch_coord_for_ct)))
+        SAMTOOLS_CELLTYPE_RMDUP(splitIn.call('samtools', gate.call(['celltypeRmDup'], ch_coord_for_ct)))
         SELECTIVE_MERGE_CT_RMDUP(gate.call(['celltypeRmDup'],
             ch_percell_rmdup.map { id, meta, bams, bais, cell_ids, annot ->
                 [ meta, bams, bais, cell_ids, annot, 'celltypeRmDup', 'celltype' ]
             }))
-        ch_celltypeRmDup = flattenCelltype(SINTO_CELLTYPE_RMDUP.out.celltype_bams, 'celltypeRmDup')
+        ch_celltypeRmDup = flattenCelltype(SINTO_CELLTYPE_RMDUP.out.celltype_bams.mix(SAMTOOLS_CELLTYPE_RMDUP.out.celltype_bams), 'celltypeRmDup')
             .mix(flattenSelectiveCelltype(SELECTIVE_MERGE_CT_RMDUP.out.bam, 'celltypeRmDup'))
     } else {
         ch_celltypeRmDup = Channel.empty()
@@ -876,8 +906,9 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot ] }
-        SINTO_CELLTYPE_UMIDDUP(gate.call(['celltypeUmiDup'], ch_umi_for_ct))
-        ch_celltypeUmiDup = flattenCelltype(SINTO_CELLTYPE_UMIDDUP.out.celltype_bams, 'celltypeUmiDup')
+        SINTO_CELLTYPE_UMIDDUP(splitIn.call('sinto', gate.call(['celltypeUmiDup'], ch_umi_for_ct)))
+        SAMTOOLS_CELLTYPE_UMIDDUP(splitIn.call('samtools', gate.call(['celltypeUmiDup'], ch_umi_for_ct)))
+        ch_celltypeUmiDup = flattenCelltype(SINTO_CELLTYPE_UMIDDUP.out.celltype_bams.mix(SAMTOOLS_CELLTYPE_UMIDDUP.out.celltype_bams), 'celltypeUmiDup')
     } else {
         ch_celltypeUmiDup = Channel.empty()
     }
@@ -891,8 +922,9 @@ workflow {
                 by: 0
             )
             .map { id, meta, bam, bai, annot -> [ meta, bam, bai, annot ] }
-        SINTO_CELLTYPE_UMIMD(gate.call(['celltypeUmiMd'], ch_umimd_for_ct))
-        ch_celltypeUmiMd = flattenCelltype(SINTO_CELLTYPE_UMIMD.out.celltype_bams, 'celltypeUmiMd')
+        SINTO_CELLTYPE_UMIMD(splitIn.call('sinto', gate.call(['celltypeUmiMd'], ch_umimd_for_ct)))
+        SAMTOOLS_CELLTYPE_UMIMD(splitIn.call('samtools', gate.call(['celltypeUmiMd'], ch_umimd_for_ct)))
+        ch_celltypeUmiMd = flattenCelltype(SINTO_CELLTYPE_UMIMD.out.celltype_bams.mix(SAMTOOLS_CELLTYPE_UMIMD.out.celltype_bams), 'celltypeUmiMd')
     } else {
         ch_celltypeUmiMd = Channel.empty()
     }
@@ -1116,15 +1148,15 @@ workflow {
     }
 
     ch_coverage = Channel.empty()
-    ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS.out.coverage)
-    ch_coverage = ch_coverage.mix(SINTO_ANNOTATED.out.coverage)
+    ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS.out.coverage.mix(SAMTOOLS_GOOD_CELLS.out.coverage))
+    ch_coverage = ch_coverage.mix(SINTO_ANNOTATED.out.coverage.mix(SAMTOOLS_ANNOTATED.out.coverage))
     if ('coordinate' in requested_dedup_strategies) {
-        ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS_RMDUP.out.coverage)
-        ch_coverage = ch_coverage.mix(SINTO_ANNOTATED_RMDUP.out.coverage)
+        ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS_RMDUP.out.coverage.mix(SAMTOOLS_GOOD_CELLS_RMDUP.out.coverage))
+        ch_coverage = ch_coverage.mix(SINTO_ANNOTATED_RMDUP.out.coverage.mix(SAMTOOLS_ANNOTATED_RMDUP.out.coverage))
     }
     if ('umi' in requested_dedup_strategies) {
-        ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS_UMIDUP.out.coverage)
-        ch_coverage = ch_coverage.mix(SINTO_ANNOTATED_UMIDDUP.out.coverage)
+        ch_coverage = ch_coverage.mix(SINTO_GOOD_CELLS_UMIDUP.out.coverage.mix(SAMTOOLS_GOOD_CELLS_UMIDUP.out.coverage))
+        ch_coverage = ch_coverage.mix(SINTO_ANNOTATED_UMIDDUP.out.coverage.mix(SAMTOOLS_ANNOTATED_UMIDDUP.out.coverage))
     }
     ch_coverage
         .map { meta, tsv -> tsv }

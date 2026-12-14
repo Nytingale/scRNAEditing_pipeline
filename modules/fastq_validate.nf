@@ -14,6 +14,7 @@ def getBarcodeCore(platform) {
         'sciseq':  18,  // 10bp CB + 8bp UMI
         'sciseq_well': 26,  // 8bp UMI + 8bp well tag + 10bp RT barcode
         'indrop':  14,  // 8bp CB + 6bp UMI
+        'indropv3': 30, // 24bp CB (rebuilt from index2 + index1 + R2) + 6bp UMI
     ]
     lengths.getOrDefault(platform, 0)
 }

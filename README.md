@@ -224,7 +224,7 @@ CSV with header. See `assets/samplesheet_example.csv` and `SAMPLESHEET_SPEC.md`.
 | `qc_barcodes` | No | Precomputed goodCells barcode list (skips metric QC) |
 | `rmdup_bam`, `umidup_bam`, `umimd_bam` | No | Prebuilt coordinate / umi_tools / UMI-aware MarkDuplicates BAM for samples that pool GEM wells without `@RG` tags; used instead of running that dedup strategy on the sample |
 | `cell_id` | Smart-seq2 | Per-cell BAM identifier used by selective merge |
-| `platform` | If remapping | One of: 10xv2, 10xv3, dropseq, celseq2, seqwell, dronc, sciseq, sciseq_well, indrop, indropv2, smartseq2 |
+| `platform` | If remapping | One of: 10xv2, 10xv3, dropseq, celseq2, seqwell, dronc, sciseq, sciseq_well, indrop, indropv3, indropv2, smartseq2 |
 | `fastq_r1` | If remapping | R1 FASTQ (barcode read) |
 | `fastq_r2` | If remapping | R2 FASTQ (cDNA read) |
 
@@ -284,6 +284,7 @@ This masking is optional and may not be needed with newer tool versions. If in d
 | `--tso_min_length` | 20 | Smart-seq2: drop read pairs with a mate shorter than this after trimming |
 | `--cutadapt_conda` | `envs/cutadapt.yml` | conda profile only: cutadapt environment (prefix or file) for `CUTADAPT_TSO`; ignored with containers |
 | `--star_index` | null | Pre-built STAR genome index directory (built automatically if not provided) |
+| `--star_index_lane` | null | `--remap` only: per-lane STAR index, `lane_id:/abs/index[,lane_id:/abs/index]`, for lanes whose cDNA read length needs a different `--sjdbOverhang`; other lanes use `--star_index` |
 | `--solo_whitelist` | null | With `--remap`, cell-barcode whitelist replacing the platform default in `assets/whitelists/` |
 | `--solo_min_wl_fraction` | 0.5 | With `--remap`, stop if fewer of the cell barcodes of 20,000 sampled reads are on the whitelist (usually the wrong platform, e.g. 10xv2 vs 10xv3); 0 = no check |
 | `--bam_types` | sample,sampleRmDup,sampleUmiDup,<br>recal,recalq20,<br>goodCells,goodCellsRmDup,goodCellsUmiDup,<br>annotated,annotatedRmDup,annotatedUmiDup,<br>celltype,celltypeRmDup,celltypeUmiDup | Comma-separated list of BAM types; only requested types are built. `sampleUmiMd`, `goodCellsUmiMd`, `annotatedUmiMd` and `celltypeUmiMd` (UMI-aware MarkDuplicates) are available but not in the default |
@@ -459,6 +460,7 @@ Both UMI strategies need the UB tag and stop with an error on BAMs without it (S
 | sciseq | 10 | 8 | No |
 | sciseq_well | 18 (8-nt PCR-well tag + 10-nt RT barcode, inserted after the UMI) | 8 | No |
 | indrop | 8 | 6 | No |
+| indropv3 | 24 (index2 1-8 + index1 1-8 + R2 1-8, joined into one barcode read upstream) | 6 (R2 9-14) | No |
 | indropv2 | Complex | Complex | User-supplied |
 | smartseq2 | N/A | N/A | N/A (plate-based) |
 

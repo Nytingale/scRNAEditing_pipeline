@@ -73,6 +73,14 @@ def getStarsoloParams(platform) {
         settings.soloUMIlen  = 6
         settings.whitelist   = 'None'
         settings.hasUMI      = true
+    } else if (platform == 'indropv3') {
+        // Barcode read rebuilt upstream: index2[1-8] + index1[1-8] + R2[1-8] (CB) + R2[9-14] (UMI)
+        settings.soloCBstart = 1
+        settings.soloCBlen   = 24
+        settings.soloUMIstart = 25
+        settings.soloUMIlen  = 6
+        settings.whitelist   = 'None'
+        settings.hasUMI      = true
     } else if (platform == 'indropv2') {
         settings.soloType    = 'CB_UMI_Complex'
         settings.complex     = true
@@ -82,7 +90,7 @@ def getStarsoloParams(platform) {
         settings.whitelist   = 'None'
         settings.hasUMI      = false
     } else {
-        error "Unknown platform: ${platform}. Supported: 10xv2, 10xv3, dropseq, celseq2, seqwell, indrop, indropv2, sciseq, sciseq_well, dronc, smartseq2"
+        error "Unknown platform: ${platform}. Supported: 10xv2, 10xv3, dropseq, celseq2, seqwell, indrop, indropv3, indropv2, sciseq, sciseq_well, dronc, smartseq2"
     }
 
     settings
@@ -137,12 +145,14 @@ process STARSOLO_ALIGN {
     def prefix = meta.lane_id ?: meta.id
     def platform = meta.platform
     def settings = getStarsoloParams(platform)
+    def lane_idx = (params.star_index_lane ?: '').tokenize(',').collectEntries { def kv = it.split(':', 2); [(kv[0]): kv[1]] }
+    def genome_dir = lane_idx[prefix] ?: star_index
 
     if (settings.soloType == 'None') {
         // Smart-seq2: regular STAR alignment, no barcode demux
         """
         STAR \\
-            --genomeDir ${star_index} \\
+            --genomeDir ${genome_dir} \\
             --readFilesIn ${r1} ${r2} \\
             --readFilesCommand zcat \\
             --twopassMode Basic \\
@@ -167,7 +177,7 @@ process STARSOLO_ALIGN {
         def umi_pos  = meta.soloUMIposition ?: '3_9_3_14'
         """
         STAR \\
-            --genomeDir ${star_index} \\
+            --genomeDir ${genome_dir} \\
             --readFilesIn ${r1} ${r2} \\
             --readFilesCommand zcat \\
             --soloType CB_UMI_Complex \\
@@ -233,7 +243,7 @@ process STARSOLO_ALIGN {
         fi
 
         STAR \\
-            --genomeDir ${star_index} \\
+            --genomeDir ${genome_dir} \\
             --readFilesIn ${r2} ${r1} \\
             --readFilesCommand zcat \\
             --soloType CB_UMI_Simple \\
