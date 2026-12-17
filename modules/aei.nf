@@ -1,89 +1,141 @@
-// Per-cell Alu editing index (AEI) with RNAEditingIndexer.
-// -rb is restricted per chunk to the Alu elements its cells cover: uncovered elements add nothing to any index,
-// and the indexer's per-sample cost scales with the number of regions (pilot: 100 cells 31 min vs ~2.5 h).
+// Per-cell Alu editing index (AEI) with a reimplementation of RNAEditingIndexer (its read processing and summing;
+// identical indices where the indexer's own strand call is unambiguous). The library orientation is forced from the pipeline's strandedness instead of the indexer's per-cell
+// call, which fails or flips on low-coverage cells.
 // No read-count filter here: every cell gets a row; the cut-off is chosen downstream (read-filter sweep).
 
-process AEI_CHUNK {
+// The indexer's read processing, per cell: reads in Alus, split by flag 16, trim 5 nt, mpileup, PileupToCount Q30.
+process AEI_PILEUP {
     tag { "${meta.id}_c${chunk_id}" }
     label 'process_medium'
     conda params.aei_conda
 
     input:
     tuple val(meta), val(chunk_id), path(bams), path(bais), val(cell_names), val(strandedness)
-    path genome_fasta
     path alu_bed
-    path refseq_bed
-    path snps_bed
-    path expression_bed
+    path genome_index
 
     output:
-    tuple val(meta), path("${meta.id}_c${chunk_id}.EditingIndex.csv.gz"), path("${meta.id}_c${chunk_id}.status.tsv"), emit: chunk
+    tuple val(meta), val(chunk_id), path("cmp"), path("${meta.id}_c${chunk_id}.pileup_status.tsv"), val(strandedness), emit: chunk
 
     script:
     def bam_list  = bams instanceof List ? bams : [bams]
     def name_list = cell_names instanceof List ? cell_names : [cell_names]
     def pairs     = [bam_list.collect { it.name }, name_list].transpose().collect { it.join('\t') }.join('\n')
-    def stranded  = strandedness in ['forward', 'reverse'] ? '--stranded' : ''
     def out       = "${meta.id}_c${chunk_id}"
+    // Unstranded: one pileup of the whole BAM, as the indexer does; overlapping mates are only resolved within one pileup.
+    def strand_sets = strandedness in ['forward', 'reverse'] ? '1 2' : 'all'
     """
     #!/bin/bash
     set -euo pipefail
     W=\$PWD
     export TMPDIR=\$W/tmp
-    mkdir -p in regions logs out cmp tmp
-
-    # Input dir with absolute links named by cell: the indexer fails on relative paths.
+    mkdir -p cmp work tmp
+    # The indexer's samtools: mpileup >= 1.20 resolves overlapping-mate bases differently.
+    SV=\$(samtools --version | head -n 1 | cut -d' ' -f2)
+    [ "\$SV" = "${params.aei_samtools_version}" ] || { echo "samtools \$SV on PATH, AEI needs ${params.aei_samtools_version}" >&2; exit 1; }
     cat <<'PAIREOF' > _pairs.tsv
 ${pairs}
 PAIREOF
-    while IFS=\$'\\t' read -r b c; do
-        ln -s "\$(readlink -f \$b)" "in/\$c.bam"
-        ln -s "\$(readlink -f \$b.bai)" "in/\$c.bam.bai"
-    done < _pairs.tsv
 
-    while IFS=\$'\\t' read -r b c; do
-        printf '%s\\t%s\\n' "\$c" "\$(samtools view -c -F 0x904 -q 255 in/\$c.bam)"
-    done < _pairs.tsv > _n_uniq.tsv
+    one() {
+        local b=\$1 c=\$2 d=\$W/work/\$2
+        mkdir -p \$d
+        local n=\$(samtools view -c -F 0x904 -q 255 \$b) rc
+        # Not inside an if condition: bash ignores set -e there, even in a subshell.
+        (
+            set -eo pipefail
+            bedtools intersect -abam \$b -b ${alu_bed} -split | samtools sort -l 1 -T \$d/sort -o \$d/alu.bam -
+            for s in ${strand_sets}; do
+                case \$s in
+                    1)   samtools view -b -f 16 -o \$d/s\$s.bam \$d/alu.bam ;;
+                    2)   samtools view -b -F 16 -o \$d/s\$s.bam \$d/alu.bam ;;
+                    all) mv \$d/alu.bam \$d/s\$s.bam ;;
+                esac
+                bam trimBam \$d/s\$s.bam \$d/s\$s.trim.bam 5 --noPhoneHome > /dev/null 2>&1
+                samtools index \$d/s\$s.trim.bam
+                samtools mpileup -B -d 1000000 \$d/s\$s.trim.bam -o \$d/s\$s.mpileup -l ${alu_bed} 2> /dev/null
+                # PileupToCount exits 0 when it cannot read its input, so check its output exists.
+                java -Xmx3g -jar ${params.aei_javautils_jar} PileupToCount -i \$d/s\$s.mpileup -o \$d/s\$s.cmpileup \\
+                    -q ${params.qual} -f 33 -g \$(readlink -f ${genome_index}) > \$d/s\$s.ptc.log 2>&1
+                [ -f \$d/s\$s.cmpileup ] || { echo "PileupToCount wrote no output: \$(tail -n 1 \$d/s\$s.ptc.log)"; exit 1; }
+                gzip -c \$d/s\$s.cmpileup > \$W/cmp/\$c.s\$s.cmpileup.gz
+            done
+        ) > \$d.log 2>&1
+        rc=\$?
+        if [ \$rc -eq 0 ]; then
+            printf '%s\\t%s\\tok\\t\\n' "\$c" "\$n"
+            rm -rf \$d \$d.log
+        else
+            rm -f \$W/cmp/\$c.s*.cmpileup.gz
+            mkdir -p \$W/fail_logs && cp \$d.log \$W/fail_logs/\$c.log
+            for s in ${strand_sets}; do cp \$d/s\$s.ptc.log \$W/fail_logs/\$c.s\$s.ptc.log 2>/dev/null || true; done
+            printf '%s\\t%s\\tfailed\\tread processing failed (exit %s): %s\\n' "\$c" "\$n" "\$rc" "\$(tail -n 1 \$d.log | tr '\\t' ' ')"
+        fi
+    }
+    export -f one; export W
+    xargs -P ${task.cpus} -L 1 bash -c 'one "\$0" "\$1"' < _pairs.tsv \\
+        | (printf 'cell_barcode\\tn_uniq_reads\\tpileup_status\\tfail_reason\\n'; cat) > ${out}.pileup_status.tsv
+    echo "${out}: \$(wc -l < _pairs.tsv) cells, strandedness ${strandedness}"
+    awk -F'\\t' 'NR > 1 { n[\$3]++ } END { for (s in n) printf "  %s: %d\\n", s, n[s] }' ${out}.pileup_status.tsv
+    rm -rf work tmp
+    """
+}
 
-    for b in in/*.bam; do bedtools bamtobed -split -i \$b | cut -f1-3; done \\
-        | LC_ALL=C sort -k1,1 -k2,2n -T \$TMPDIR | bedtools merge -i - > _covered.bed
-    bedtools intersect -u -a ${alu_bed} -b _covered.bed | bgzip > regions/alu_${out}.bed.gz
-    N_REG=\$(zcat regions/alu_${out}.bed.gz | wc -l)
-    echo "${out}: \$(wc -l < _pairs.tsv) cells, \$N_REG covered Alu elements, strandedness ${strandedness}"
+// Summing (bin/aei_own_sum.R) and the row of the sample's known orientation.
+process AEI_SUM {
+    tag { "${meta.id}_c${chunk_id}" }
+    label 'process_low'
 
-    if [ "\$N_REG" -gt 0 ]; then
-        # Its multiprocessing Manager puts a unix socket in TMPDIR (path limit ~107 chars, work dirs are longer).
-        SOCK=\$(mktemp -d /tmp/aei_XXXXXX); trap 'rm -rf "\$SOCK"' EXIT
-        TMPDIR=\$SOCK ${params.rnaeditingindexer_path} -d \$W/in -f .bam -l \$W/logs -os \$W/out -o \$W/cmp \\
-            --genome UserProvided -gf \$(readlink -f ${genome_fasta}) -rb \$W/regions/alu_${out}.bed.gz \\
-            --refseq \$(readlink -f ${refseq_bed}) --snps \$(readlink -f ${snps_bed}) \\
-            --genes_expression \$(readlink -f ${expression_bed}) \\
-            --q_threshold ${params.qual} ${stranded} --ts ${task.cpus} -mm AllMismatches --verbose \\
-            > logs/indexer_stdout.txt 2>&1
-    fi
-    [ -s out/EditingIndex.csv ] || : > out/EditingIndex.csv
-    gzip -c out/EditingIndex.csv > ${out}.EditingIndex.csv.gz
+    input:
+    tuple val(meta), val(chunk_id), path(cmp), path(pileup_status), val(strandedness)
+    path snp_alleles
+    path refseq_strand_bed
+    path refseq_alu_strand
 
-    # Status per cell: ok, or the indexer's error (e.g. "Strand Calling In Stranded Library is Ambiguous").
-    cat logs/EditingIndex.*.log 2>/dev/null | awk '
-        /Failed Processing of / { match(\$0, /Failed Processing of [^!]+/); cur = substr(\$0, RSTART + 21, RLENGTH - 21); next }
-        cur != "" && /^[A-Za-z]+(Error|Exception): / { reason[cur] = \$0; cur = ""; next }
-        /Failed To Run On / { match(\$0, /in\\/[^ !]+\\.bam/); c = substr(\$0, RSTART + 3, RLENGTH - 7); if (!(c in reason)) reason[c] = "indexer pipeline step failed" }
-        END { for (c in reason) print c "\\t" reason[c] }' > _fail.tsv
-    awk -F, 'NR > 1 { for (i = 1; i <= NF; i++) if (h[i] == "Sample") print \$i; next } { for (i = 1; i <= NF; i++) h[i] = \$i }' \\
-        out/EditingIndex.csv > _ok.txt
-    awk -F'\\t' -v OFS='\\t' -v nreg="\$N_REG" '
-        FILENAME == ARGV[1] { ok[\$1] = 1; next }
-        FILENAME == ARGV[2] { fail[\$1] = \$2; next }
-        {
-            st = (\$1 in ok) ? "ok" : "failed"
-            why = (\$1 in ok) ? "" : (\$1 in fail) ? fail[\$1] : (nreg == 0 ? "no Alu coverage in chunk" : "no indexer output")
-            print \$1, \$2, st, why, nreg
-        }' _ok.txt _fail.tsv _n_uniq.tsv \\
-        | (printf 'cell_barcode\\tn_uniq_reads\\taei_status\\taei_fail_reason\\tchunk_alu_regions\\n'; cat) > ${out}.status.tsv
+    output:
+    tuple val(meta), path("${meta.id}_c${chunk_id}.aei.tsv.gz"), path("${meta.id}_c${chunk_id}.status.tsv"), emit: chunk
 
-    awk -F'\\t' 'NR > 1 { n[\$3]++ } END { for (s in n) printf "  %s: %d\\n", s, n[s] }' ${out}.status.tsv
-    rm -rf cmp tmp
+    script:
+    def out      = "${meta.id}_c${chunk_id}"
+    def stranded = strandedness in ['forward', 'reverse']
+    // Stranded: bin/aei_own_sum.R, row of the known orientation. Unstranded:
+    // bin/aei_own_unstranded_sum.R on the single pileup, row RefSeqThenMMSites
+    // (the indexer's default output).
+    def sum_cmd  = stranded ?
+        "aei_own_sum.R \$c tmp/\$c.s1.cmpileup tmp/\$c.s2.cmpileup ${snp_alleles} sum/\$c.tsv ${refseq_strand_bed}" :
+        "aei_own_unstranded_sum.R \$c tmp/\$c.sall.cmpileup tmp/\$c.none ${snp_alleles} ${refseq_alu_strand} sum/\$c.tsv"
+    def sets     = stranded ? 's1 s2' : 'sall'
+    def keep_row = stranded ? strandedness : 'RefSeqThenMMSites'
+    """
+    #!/bin/bash
+    set -euo pipefail
+    mkdir -p sum tmp
+    export TMPDIR=\$PWD/tmp
+    awk -F'\\t' 'NR > 1 && \$3 == "ok" { print \$1 }' ${pileup_status} > _ok.txt
+    sum_one() {
+        local c=\$1 s
+        for s in ${sets}; do zcat ${cmp}/\$c.\$s.cmpileup.gz > tmp/\$c.\$s.cmpileup; done
+        ${sum_cmd} > tmp/\$c.log 2>&1 || echo "\$c" >> _sum_failed.txt
+        rm -f tmp/\$c.*.cmpileup
+    }
+    export -f sum_one
+    touch _sum_failed.txt
+    xargs -P ${task.cpus} -I{} bash -c 'sum_one {}' < _ok.txt
+
+    first=\$(ls sum/*.tsv 2>/dev/null | head -n 1 || true)
+    {
+        if [ -n "\$first" ]; then head -n 1 \$first; fi
+        for f in sum/*.tsv; do
+            if [ -e "\$f" ]; then awk -F'\\t' 'NR > 1 && \$2 == "${keep_row}"' \$f; fi
+        done
+    } | gzip > ${out}.aei.tsv.gz
+
+    awk -F'\\t' -v OFS='\\t' '
+        FILENAME == ARGV[1] { bad[\$1] = 1; next }
+        FNR == 1 { print \$0; next }
+        \$3 == "ok" && (\$1 in bad) { \$3 = "failed"; \$4 = "summing failed" }
+        { print }' _sum_failed.txt ${pileup_status} \\
+        | sed '1s/pileup_status/aei_status/; 1s/fail_reason/aei_fail_reason/' > ${out}.status.tsv
     """
 }
 
@@ -93,7 +145,7 @@ process AEI_MERGE {
     publishDir { "${params.outdir}/${meta.id}/05_percell_aei" }, mode: 'copy'
 
     input:
-    tuple val(meta), path(csvs), path(statuses), path(annot), val(bam_type), val(strandedness)
+    tuple val(meta), path(tsvs), path(statuses), path(annot), val(bam_type), val(strandedness)
 
     output:
     tuple val(meta), path("${meta.id}_percell_aei.tsv.gz"), emit: table
@@ -103,44 +155,54 @@ process AEI_MERGE {
     #!/usr/bin/env Rscript
     suppressPackageStartupMessages(library(data.table))
     # % A2G uses the first 6 of the 12 indices (one per complementary pair).
-    six  <- c("A2C", "A2G", "A2T", "C2A", "C2G", "C2T")
-    idx  <- paste0(c(six, "G2A", "G2C", "G2T", "T2A", "T2C", "T2G"), "EditingIndex")
-    keep <- c("StrandDecidingMethod", idx, "IndexedCanonicalOfA2G", "IndexedMismatchesOfA2G",
-              "NumOfAPositionsCovered", "TotalCoverageAtAPositions")
+    six <- c("A2C", "A2G", "A2T", "C2A", "C2G", "C2T")
+    idx <- c(six, "G2A", "G2C", "G2T", "T2A", "T2C", "T2G")
+    # Stranded rows carry orientation + RefReads_* + RefSeq sense columns; unstranded rows carry the method only.
+    keep <- c("orientation", "method", idx, paste0("RefReads_", c("A", "C", "G", "T")), "gene_sense_reads", "indexer_call")
 
-    csvs <- strsplit("${(csvs instanceof List ? csvs : [csvs]).join(' ')}", " ")[[1]]
-    aei  <- rbindlist(lapply(csvs, function(f) {
-        if (file.size(f) <= 30) return(NULL)
-        d <- fread(cmd = paste("zcat", f), check.names = FALSE)
+    tsvs <- strsplit("${(tsvs instanceof List ? tsvs : [tsvs]).join(' ')}", " ")[[1]]
+    aei <- rbindlist(lapply(tsvs, function(f) {
+        d <- fread(cmd = paste("zcat", f), colClasses = list(character = "unit"))
         if (!nrow(d)) return(NULL)
-        d[, c("Sample", keep), with = FALSE]
+        d[, c("unit", intersect(keep, names(d))), with = FALSE]
     }), fill = TRUE)
-    if (!nrow(aei)) aei <- data.table(Sample = character())
-    setnames(aei, "Sample", "cell_barcode")
-    if (anyDuplicated(aei\$cell_barcode)) stop("duplicate cell rows in indexer output")
+    if (!nrow(aei)) aei <- data.table(unit = character())
+    setnames(aei, "unit", "cell_barcode")
+    if (anyDuplicated(aei\$cell_barcode)) stop("duplicate cell rows in AEI output")
 
     st <- rbindlist(lapply(strsplit("${(statuses instanceof List ? statuses : [statuses]).join(' ')}", " ")[[1]],
                            fread, colClasses = list(character = c("cell_barcode", "aei_fail_reason"))))
     if (anyDuplicated(st\$cell_barcode)) stop("cell in more than one chunk")
 
-    an <- fread("${annot}", header = FALSE, col.names = c("cell_barcode", "celltype"), select = 1:2)
+    an <- fread("${annot}", header = FALSE, col.names = c("cell_barcode", "celltype"), select = 1:2, colClasses = "character")
     an <- an[!tolower(cell_barcode) %in% c("barcode", "cell_barcode", "cell", "cell_id")]
     an <- unique(an, by = "cell_barcode")
 
     dt <- merge(st, aei, by = "cell_barcode", all = TRUE)
     dt <- merge(an, dt, by = "cell_barcode", all = TRUE)
     dt[is.na(aei_status), `:=`(aei_status = "failed", aei_fail_reason = "no per-cell BAM (no reads in ${bam_type})")]
-    if (all(idx %in% names(dt))) {
-        dt[, pct_A2G := 100 * A2GEditingIndex / rowSums(.SD), .SDcols = paste0(six, "EditingIndex")]
-    } else dt[, pct_A2G := NA_real_]
-    dt[, `:=`(sample = "${meta.id}", bam_type = "${bam_type}", strandedness = "${strandedness}")]
+    if ("A2G" %in% names(dt)) {
+        # 0/0: no read at reference A in any Alu. Not a failure.
+        no_cov <- if ("RefReads_A" %in% names(dt)) dt[, is.na(A2G) & RefReads_A == 0] else dt[, rowSums(!is.na(.SD)) == 0, .SDcols = idx]
+        dt[aei_status == "ok" & no_cov, `:=`(aei_status = "no_alu_coverage", aei_fail_reason = "no reads at Alu A positions")]
+        dt[, pct_A2G := 100 * A2G / rowSums(.SD), .SDcols = six]
+        dt[is.nan(pct_A2G), pct_A2G := NA_real_]
+        # Signal check: A2G should be the top index and stand above the background of the other 11 types
+        # (noisy platforms such as Drop-seq / Seq-Well / CEL-seq2 fail it).
+        bg <- setdiff(idx, "A2G")
+        dt[, a2g_top := A2G > do.call(pmax, .SD), .SDcols = bg]
+        dt[, a2g_over_bg := A2G / apply(.SD, 1, median), .SDcols = bg]
+        dt[!is.finite(a2g_over_bg), a2g_over_bg := NA_real_]
+    } else dt[, `:=`(pct_A2G = NA_real_, a2g_top = NA, a2g_over_bg = NA_real_)]
+    dt[, `:=`(sample = "${meta.id}", bam_type = "${bam_type}", strandedness = "${strandedness}",
+              aei_engine = "aei_own (RNAEditingIndexer reimplementation)", snp_mask = "${file(params.aei_snp_alleles).name}")]
     setcolorder(dt, c("sample", "cell_barcode", "celltype", "aei_status", "aei_fail_reason", "n_uniq_reads",
-                      "pct_A2G", "bam_type", "strandedness"))
+                      "pct_A2G", "a2g_top", "a2g_over_bg", "bam_type", "strandedness"))
     fwrite(dt, "${meta.id}_percell_aei.tsv.gz", sep = "\\t", na = "NA")
 
-    cat(sprintf("%s: %d cells (%d annotated), %d ok, %d failed; median pct_A2G %.1f\\n", "${meta.id}", nrow(dt),
+    cat(sprintf("%s: %d cells (%d annotated), %d ok, %d not ok; median pct_A2G %.1f\\n", "${meta.id}", nrow(dt),
                 sum(!is.na(dt\$celltype)), sum(dt\$aei_status == "ok"), sum(dt\$aei_status != "ok"),
                 median(dt\$pct_A2G, na.rm = TRUE)))
-    print(dt[aei_status != "ok", .N, by = aei_fail_reason])
+    print(dt[aei_status != "ok", .N, by = .(aei_status, aei_fail_reason)])
     """
 }

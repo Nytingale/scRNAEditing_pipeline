@@ -93,11 +93,11 @@ Paths outside the project are read from environment variables whose defaults poi
 | Variable | Default | Used for |
 |---|---|---|
 | `SCRNA_DIR` | `.` | project root (this directory) |
-| `GT_PILEUP_BIN` | `/opt/conda/envs/gt_pileup/bin` | samtools 1.20 and bedtools 2.31.0, used for the ground-truth pileups |
+| `GT_PILEUP_BIN` | `/opt/conda/envs/gt_pileup/bin` | samtools 1.23.1 and bedtools 2.31.1, used for the ground-truth pileups |
 | `CONDA_ENVS` | `/opt/conda/envs` | the `scRNAEditing`, `scAllele` and `cellsnp` environments |
 | `SOFTWARE_DIR` | `/opt/software` | Cell Ranger 10.0.0 and SRA Toolkit 3.0.7 (not in the image; install separately) |
 
-The ground-truth pileups used samtools 1.20 (`gt_pileup` environment), while the pipeline itself uses samtools 1.23.1; both are in the image.
+The ground-truth pileups were made with samtools 1.20 and bedtools 2.31.0. samtools 1.23.1 and bedtools 2.31.1 (the `gt_pileup` environment) reproduce them byte for byte, so the image ships only those.
 
 ### Rebuilding the ground truths
 

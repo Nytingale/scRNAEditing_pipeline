@@ -3,8 +3,8 @@
 #   /opt/conda/envs/scRNAEditing  pipeline, callers and R analyses (on PATH)
 #   /opt/conda/envs/scAllele      scAllele 0.0.9.7 (needs numpy 1.26 / scipy 1.15)
 #   /opt/conda/envs/cellsnp       Cellsnp-lite 1.2.3 (htslib 1.24)
-#   /opt/conda/envs/gt_pileup     samtools 1.20 + bedtools 2.31.0 (ground-truth pileups in analysis/)
-#   /opt/conda/envs/refbuild      BEDOPS + bedtools 2.31.0 (extended annotations in references/)
+#   /opt/conda/envs/gt_pileup     samtools 1.23.1 + bedtools 2.31.1 (ground-truth pileups in analysis/)
+#   /opt/conda/envs/refbuild      BEDOPS + bedtools 2.31.1 (extended annotations in references/)
 #   /opt/conda/envs/cutadapt      cutadapt 4.9 + pigz (Smart-seq2 TSO trimming, CUTADAPT_TSO)
 # Build from the repository root:
 #   docker build -f containers/Dockerfile -t scrnaediting .

@@ -49,6 +49,7 @@ case "$DATASET" in
   jzlss2) d="$BASEDIR/human/jzlss2";   sh="$d/samplesheet_jzlss2_all768.csv";  u=0; g="$GENOMES/hg38_analysisSet.yaml" ;;
   jzlcel) d="$BASEDIR/human/jzlcel";   sh="$d/samplesheet_jzlcel.csv";         u=1; g="$GENOMES/hg38_analysisSet.yaml" ;;
   obim)   d="$BASEDIR/octopus/cmn";    sh="$d/samplesheet_obim.csv";           u=1; g="$GENOMES/obim_ASM119413v2.yaml" ;;
+  jzl10x) d="$BASEDIR/human/jzl10x";   sh="$d/samplesheet_jzl10x.csv";         u=1; g="$GENOMES/hg38_analysisSet.yaml" ;;
   *)      d=""; sh=""; u=""; g="" ;;
 esac
 DATADIR=${DATADIR:-$d}; SHEET=${SHEET:-$sh}; UMI=${UMI:-$u}; GENOME_PARAMS=${GENOME_PARAMS:-$g}

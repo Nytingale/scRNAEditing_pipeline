@@ -24,7 +24,7 @@ This pipeline runs variant callers (BCFtools, REDItools3, GATK HaplotypeCaller, 
 
 ## Installation
 
-All software the pipeline runs is in one container image, `ghcr.io/nytingale/scrnaediting:1.0.0`. It holds the four conda environments the pipeline uses, rebuilt from the exact lock files in `envs/`:
+All software the pipeline runs is in one container image, `ghcr.io/nytingale/scrnaediting:main`. It holds the four conda environments the pipeline uses, rebuilt from the exact lock files in `envs/`:
 
 | Environment | Contents | Why separate |
 |---|---|---|
@@ -64,7 +64,7 @@ If compute nodes have no internet access, pull the image on a login node into th
 
 ```bash
 singularity pull "$NXF_SINGULARITY_CACHEDIR/ghcr.io-nytingale-scrnaediting-1.0.0.img" \
-    docker://ghcr.io/nytingale/scrnaediting:1.0.0
+    docker://ghcr.io/nytingale/scrnaediting:main
 ```
 
 or build/pull a `.sif` anywhere and pass it directly with `--container /path/to/scrnaediting_1.0.0.sif`. Check the image with:
@@ -79,7 +79,7 @@ singularity exec "$NXF_SINGULARITY_CACHEDIR/ghcr.io-nytingale-scrnaediting-1.0.0
 ### 2b. Docker
 
 ```bash
-docker pull ghcr.io/nytingale/scrnaediting:1.0.0
+docker pull ghcr.io/nytingale/scrnaediting:main
 nextflow run main.nf -profile docker --input samplesheet.csv ...
 ```
 
@@ -104,11 +104,11 @@ mamba create -n cellsnp --file envs/cellsnp.linux-64.lock.txt
 # cutadapt (Smart-seq2 TSO trimming with --remap)
 mamba create -n cutadapt --file envs/cutadapt.linux-64.lock.txt
 
-# per-cell AEI (optional): samtools, bedtools, Java and Python 2.7 for RNAEditingIndexer
+# per-cell AEI (optional): samtools 1.18, bedtools, bamUtil and Java
 mamba create -n AEI --file envs/AEI.linux-64.lock.txt
 ```
 
-Per-cell AEI also needs [RNAEditingIndexer](https://github.com/a2iEditing/RNAEditingIndexer) (we used commit `80ab14a`), built as its README describes, with its human resources (`Resources/`). Set its location in `conf/aei_hg38.config` and add `-c conf/aei_hg38.config --aei_conda "$CONDA_BASE/envs/AEI"` to the run. The AEI environment is not in the container image, so per-cell AEI needs the conda profile.
+Per-cell AEI reimplements [RNAEditingIndexer](https://github.com/a2iEditing/RNAEditingIndexer) (commit `80ab14a`) cell by cell: the same read processing (reads in Alus split by strand, 5-nt trim, `samtools mpileup`, the indexer's `PileupToCount`) and summing, with the library orientation taken from the pipeline's strandedness instead of the indexer's per-sample call, which fails or flips on low-coverage cells. On samples where the indexer's own call is unambiguous the indices are identical. It needs a clone of RNAEditingIndexer for its human resources (`Resources/`) and `lib/EditingIndexJavaUtils.jar` (no build needed), and four files made once by `references/human/09_aei_resources.sh` (see `references/README.md`). Set both locations in `conf/aei_hg38.config` and add `-c conf/aei_hg38.config --aei_conda "$CONDA_BASE/envs/AEI"` to the run. The AEI environment is not in the container image, so per-cell AEI needs the conda profile.
 
 `install_r_packages.R` installs 15 packages at the versions used (`envs/scRNAEditing.r_packages.tsv`, e.g. Seurat 5.5.1, data.table 1.18.6.1, DoubletFinder from a fixed GitHub commit) and stops if any version differs. It compiles from source with the compilers in the environment, which took about 6 minutes in our test.
 
@@ -246,7 +246,7 @@ Distinct biological samples need distinct `sample_id`s: 10x barcodes are reused 
 
 | Parameter | Default | Description |
 |---|---|---|
-| `--container` | `ghcr.io/nytingale/scrnaediting:1.0.0` | Container profiles: image tag, digest or local `.sif` |
+| `--container` | `ghcr.io/nytingale/scrnaediting:main` | Container profiles: image tag, digest or local `.sif` |
 | `--conda_env` | `$SCRNA_CONDA_ENV`, else `envs/scRNAEditing.linux-64.lock.txt` | conda profile: main environment (prefix or lock file) |
 
 ### Genome FASTA notes
@@ -291,7 +291,7 @@ This masking is optional and may not be needed with newer tool versions. If in d
 | `--dedup` | `none,coordinate` | Comma-separated dedup strategies: `none`, `coordinate` (GATK MarkDuplicates), `umi` (umi_tools), `umimd` (UMI-aware MarkDuplicates). RmDup types need `coordinate`, UmiDup types need `umi`, UmiMd types need `umimd` |
 | `--dedup_cell_tag` | `CR` | Cell barcode tag for dedup grouping: `CR` (raw; recommended) or `CB` (corrected; reads with `CB:Z:-` are dropped) |
 | `--umi_seed` | `8787` | umi_tools `--random-seed`. STAR gives every unique read MAPQ 255, so umi_tools keeps a random read from each duplicate group; the seed makes the pick reproducible |
-| `--split_engine` | samtools | Tool for the goodCells / annotated filters and the cell-type split: `samtools` or `sinto`. Both keep the same reads (sinto wrote a few reads twice); samtools was about 7x faster. Use `sinto` to `-resume` a run whose splits were made with sinto, so they stay cached |
+| `--split_engine` | samtools | Tool for the goodCells / annotated filters and the cell-type split: `samtools` or `sinto`. Both keep the same reads (sinto wrote a few reads twice); samtools was about 7x faster. The engine is recorded in `<work dir>/.split_engine` on the first run and reused when resuming, so cached splits stay cached; an explicit `--split_engine` overrides the record |
 | `--split_by_celltype` | false | Each cell type becomes its own sample (`<sample>__<celltype>`) and runs the full sample-level matrix; use sample-level `--bam_types` |
 | `--min_celltype_cells` | 0 | With `--split_by_celltype`, drop cell types with fewer cells (0 = keep all) |
 | `--mito_chr` | auto from GTF | Mitochondrial chromosome name(s), comma-separated; overrides auto-detection. Auto-detection finds only the GTF chromosome names `chrM`, `chrMT`, `MT`, `M`, `mitochondrion_genome`, `chrMito`, `mito` or any name containing "mito" (case-insensitive). For any other name (for example a RefSeq accession such as `NC_012920.1`) the run does not stop: goodCells QC warns "No mitochondrial chromosomes detected in GTF; pct_mt will be 0", every cell gets 0% mitochondrial reads and `--qc_max_pct_mt` removes nothing. **Set `--mito_chr <name>` yourself for such genomes** |
@@ -349,11 +349,13 @@ This masking is optional and may not be needed with newer tool versions. If in d
 | `--percell_calling` | false | Per-cell discovery: run one caller on every cell of one BAM type |
 | `--percell_caller` | null | Required with `--percell_calling`: `bcftools`, `reditools3`, `gatk`, `jacusa2` or `scallele` |
 | `--percell_bam_type` | null | Required with `--percell_calling`: a sample-, goodCells- or annotated-level BAM type |
-| `--percell_aei` | true | Per-cell AEI with RNAEditingIndexer; runs only when `--aei_regions_bed` is set (e.g. `-c conf/aei_hg38.config`). Writes one row per cell, with the cells the indexer could not process marked as failed and the reason |
+| `--percell_aei` | true | Per-cell AEI (reimplementation of RNAEditingIndexer); runs only when `--aei_regions_bed` is set (e.g. `-c conf/aei_hg38.config`). Writes one row per cell: `aei_status` ok, `no_alu_coverage` (no read at an Alu A; indices NA) or failed with the reason. Stranded samples get the row of their orientation; unstranded samples (Smart-seq2) one pileup of the whole BAM and the indexer's default `RefSeqThenMMSites` strand rule |
 | `--percell_aei_bam_type` | annotatedRmDup | BAM type split into cells for AEI: `annotatedUmiMd` on UMI platforms (needs `--dedup umimd`). Smart-seq2 uses its per-cell RmDup BAMs (needs `--dedup coordinate`) |
-| `--percell_chunk_size` | 100 | Cells per RNAEditingIndexer chunk (100 cells: about 25 min and 12-14 GB at 4 cpus) |
+| `--percell_chunk_size` | 100 | Cells per AEI chunk (100 cells: pileup about 20 min and 3 GB at 4 cpus, summing about 4 min) |
 | `--aei_conda` | `envs/AEI.yml` | conda profile: AEI environment (prefix or file) |
-| `--rnaeditingindexer_path`, `--aei_genome`, `--aei_regions_bed`, `--aei_snps_bed`, `--aei_refseq_bed`, `--aei_expression_bed` | null | RNAEditingIndexer install and custom inputs |
+| `--aei_regions_bed`, `--aei_javautils_jar` | null | The indexer's Alu BED (`Resources/Regions/HomoSapiens/ucscHg38Alu.bed.gz`) and `lib/EditingIndexJavaUtils.jar` |
+| `--aei_genome_index`, `--aei_snp_alleles`, `--aei_refseq_strand_bed`, `--aei_refseq_alu_strand` | null | Files from `references/human/09_aei_resources.sh`: PileupToCount genome index, + strand dbSNP 156 alleles at Alu positions, RefSeq single-strand Alu BED, per-Alu RefSeq strand (unstranded samples) |
+| `--aei_samtools_version` | 1.18 | `AEI_PILEUP` stops unless the AEI environment's samtools is this version (see Software versions) |
 
 ### Strand modes
 
@@ -583,10 +585,12 @@ Versions used for the benchmark, all in the container and the lock files:
 | STAR | 2.7.11b |
 | umi_tools | 1.1.6 |
 | sinto | 0.9.0 |
-| RNAEditingIndexer | commit `80ab14a`, not in the container (AEI environment: samtools 1.18, bedtools 2.31.1, OpenJDK 11, Python 2.7) |
+| RNAEditingIndexer | commit `80ab14a` (resources and `PileupToCount` only), not in the container (AEI environment: samtools 1.18, bedtools 2.31.1, bamUtil 1.0.15, OpenJDK 11) |
 | RSeQC | 5.0.5 |
 | Python | 3.11.16 (scAllele: 3.10.21) |
 | R | 4.5.2; data.table 1.18.6.1, GenomicRanges 1.62.1, Seurat 5.5.1, ggplot2 4.0.3 |
+
+Everything uses samtools 1.23.1 except per-cell AEI, which stays on samtools 1.18, the version RNAEditingIndexer was run with. On paired-end data with overlapping mates (Smart-seq2), samtools 1.23.1 resolves disagreeing mate bases differently and shifts the index by up to 8e-6, while 1.18 reproduces RNAEditingIndexer exactly. `AEI_PILEUP` stops if the AEI environment's samtools is not `--aei_samtools_version` (default 1.18). The ground-truth pileups (samtools 1.20) and the reference builds (samtools 1.21, bedtools 2.31.0) are reproduced byte for byte by samtools 1.23.1 and bedtools 2.31.1, so those environments now use them.
 
 The complete package lists are `envs/*.linux-64.lock.txt`, `envs/scAllele.pip.txt` and `envs/scRNAEditing.r_packages.tsv`.
 

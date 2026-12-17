@@ -729,6 +729,28 @@ cmap_tier_overlap <- c(
 # ground-truth panels.
 cmap_alt_rule <- c(count = "#0072B2", binom = "#E69F00")
 
+# Fig. 3 pseudobulk levels, cell-type vs sample-level site overlap, and the filter that removed a cell-type site
+# from the pooled sample-level call
+# Original manuscript cmap_bulkType (misc_scripts/plotting_functions.R)
+cmap_pseudobulk_level <- c("Sample" = "#5E0800", "Cell type" = "#D65347", "Single cell" = "#EDB5AF")
+# eulerr set fills; the shared region is the alpha blend of the two
+cmap_fig3_overlap <- c("Sample" = "#5E0800", "Cell type" = "#D65347")
+# Original manuscript Fig. 3f colours (sampled from the PDF); its "Isolated" (#72AF50) is not a v8 reason and clashes
+# with the brown under the CVD rule. Reasons absent from the original are grey
+cmap_dropout_reason <- c(
+  "Multiple mismatch types nearby" = "#557CB5",
+  "Editing <1%"                    = "#FBE537",
+  "Multiple mismatches at site"    = "#92572F",
+  "Per-sample blacklist"           = "grey20",
+  "< 3 edited reads"               = "grey40",
+  "Coverage < 10"                  = "grey55",
+  "Not called in pool"             = "grey70",
+  "dbSNP"                          = "grey80",
+  "Strand"                         = "grey88",
+  "Off main chromosomes"           = "grey93",
+  "Different mismatch type"        = "#000000"
+)
+
 cmap_consistency_mode <- c(strict = "#D55E00", evaluable = "#0072B2")
 
 # Continuous scale for agreement/overlap heatmaps (Jaccard, containment).

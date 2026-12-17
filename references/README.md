@@ -15,6 +15,7 @@ How every reference and annotation file given to the pipeline was obtained or bu
 | `--strand_annots`, `--alu_annots` | `extended_annots_GRCh38_analysis_set.RData` | [NCBI RefSeq GTF of the GRCh38 analysis set](https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/) + UCSC RepeatMasker (`rmsk.txt.gz`) | `human/05_alu_from_rmsk.sh`, `human/06_extended_annots.sh` |
 | `--refseq_bed` | `hg38_RefSeq.bed` | [RSeQC](https://sourceforge.net/projects/rseqc/files/BED/Human_Homo_sapiens/) BED12 | `human/07_refseq_bed.sh` |
 | `--snp_file` | `dbSNP156_common_GRanges.RData` | common SNPs of dbSNP build 156 | `human/08_dbsnp_common.sh` |
+| `--aei_genome_index`, `--aei_snp_alleles`, `--aei_refseq_strand_bed`, `--aei_refseq_alu_strand` (per-cell AEI, `conf/aei_hg38.config`) | `aei/` | [RNAEditingIndexer](https://github.com/a2iEditing/RNAEditingIndexer) `Resources/` (UCSC Alu, RefSeq curated, GTEx) + the FASTA + the dbSNP 156 VCF | `human/09_aei_resources.sh` (AEI environment + bcftools; `RNAEI=<RNAEditingIndexer clone>`) |
 
 Mouse (mm39) uses the same parameters with `mouse/` scripts (see [Mouse](#mouse-mm39)).
 
@@ -23,7 +24,7 @@ Mouse (mm39) uses the same parameters with `mouse/` scripts (see [Mouse](#mouse-
 Downloads, renaming, indexing and the R steps use the pipeline's main environment (`envs/scRNAEditing.*`, or the container): wget, samtools, bcftools, tabix / bgzip, GATK, STAR, R with GenomicRanges, rtracklayer and data.table. Only the extended annotations also need `gtf2bed` (BEDOPS) and bedtools, in the small `refbuild` environment:
 
 ```bash
-mamba create -n refbuild --file envs/refbuild.linux-64.lock.txt    # BEDOPS 2.4.42, bedtools 2.31.0
+mamba create -n refbuild --file envs/refbuild.linux-64.lock.txt    # BEDOPS 2.4.42, bedtools 2.31.1
 # or, in the container:  singularity exec <image> micromamba run -p /opt/conda/envs/refbuild ...
 ```
 
@@ -41,6 +42,7 @@ bash references/human/05_alu_from_rmsk.sh             # Alu elements per strand 
 bash references/human/06_extended_annots.sh           # needs refbuild on PATH -> extended_annots_GRCh38_analysis_set.RData
 bash references/human/07_refseq_bed.sh                # RSeQC hg38_RefSeq.bed
 bash references/human/08_dbsnp_common.sh              # dbSNP156_common_GRanges.RData
+RNAEI=/path/to/RNAEditingIndexer bash references/human/09_aei_resources.sh   # optional, per-cell AEI -> aei/
 ```
 
 **Extended gene annotations** (`--strand_annots`). The pipeline strands each site by the gene annotation and, where annotations on both strands overlap it, by the region type on each strand (exonic features, i.e. exon, UTR, CDS, start / stop codon, ranked equally, over intron over intergenic; ties stay unstranded). The human annotation is built from NCBI's RefSeq GTF for the GRCh38 analysis set (`GCA_000001405.15_GRCh38_full_analysis_set.refseq_annotation.gtf.gz`, UCSC chromosome names; it has gene rows and no UTR rows), not from the UCSC `hg38.ncbiRefSeq.gtf` used for alignment; mouse uses the UCSC mm39 `ncbiRefSeq` GTF. This needs every position of the genome assigned on each strand, so `common/generate_extended_bed.sh` converts the GTF to BED (`gtf2bed`), keeps the main chromosomes (drops `_fix`, `_alt`, `_random`, `chrUn`, `chrM`), splits it by strand and adds, per strand, introns (transcript bodies minus merged exons, `bedtools subtract`) and intergenic regions (the genome not covered by a transcript, `bedtools complement`). `common/make_extended_annots.R` reads the two BEDs into GRanges `plus.annot` and `minus.annot` (1-based, columns `id` = gene name and `geneType` = the GTF feature type, i.e. exon, CDS, start / stop codon, transcript, plus gene (NCBI GTF) or 5UTR / 3UTR (UCSC GTF), or the added intron or intergenic; the strand is stored as `*` because the object name gives it).

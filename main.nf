@@ -54,20 +54,26 @@ params.strandedness    = 'auto'  // auto (RSeQC infer_experiment.py), forward, r
 params.percell_analyses      = true    // Step 6; false avoids the memory-heavy SINTO_SPLIT_PERCELL
 params.percell_batch_size    = 500     // Cells per sinto pass in SINTO_SPLIT_PERCELL
 params.percell_calling       = false   // Step 7
-params.percell_aei           = true    // Step 6 per-cell AEI (RNAEditingIndexer); also needs --aei_regions_bed
+params.percell_aei           = true    // Step 6 per-cell AEI (reimplementation of RNAEditingIndexer); also needs --aei_regions_bed
 params.percell_aei_bam_type  = 'annotatedRmDup'  // Tier split into cells for AEI: annotatedUmiMd on UMI platforms; Smart-seq2 uses its per-cell rmDup BAMs
 params.percell_mpileup       = false   // Step 6 per-cell mpileup of every cell (expensive)
-params.split_engine          = 'samtools'  // goodCells / annotated filter and cell-type split: 'samtools' or 'sinto'; use sinto to resume a run made with sinto. The per-cell split always uses samtools
+params.split_engine          = null    // goodCells / annotated filter and cell-type split: 'samtools' or 'sinto'; null = the engine recorded for the work dir, else samtools. The per-cell split always uses samtools
 params.percell_caller        = null    // Required with percell_calling
 params.percell_bam_type      = null    // Required with percell_calling
-params.percell_chunk_size    = 100     // Cells per RNAEditingIndexer chunk
-params.rnaeditingindexer_path = null
+params.percell_chunk_size    = 100     // Cells per AEI task
+params.rnaeditingindexer_path = null   // unused since the switch to the reimplementation; kept so old configs still parse
 params.aei_conda             = "${projectDir}/envs/AEI.yml"  // or an existing env prefix: samtools, bedtools, java, python 2.7
 params.aei_genome            = null    // e.g. 'hg38'
-params.aei_regions_bed       = null
-params.aei_snps_bed          = null
-params.aei_refseq_bed        = null
-params.aei_expression_bed    = null
+params.aei_regions_bed       = null    // Alu BED (the indexer's ucscHg38Alu.bed.gz)
+params.aei_genome_index      = null    // PileupToCount GenomeIndex of aei_regions_bed on the mapping genome (.jsd)
+params.aei_javautils_jar     = null    // RNAEditingIndexer lib/EditingIndexJavaUtils.jar
+params.aei_snp_alleles       = null    // + strand SNP alleles at Alu positions (chr, pos, al), from references/human/09_aei_resources.sh
+params.aei_refseq_strand_bed = null    // RefSeq single-strand Alu BED (gene_sense_reads / indexer_call columns)
+params.aei_refseq_alu_strand = null    // the indexer's per-Alu RefSeq/GTEx strand (unstranded mode), from references/human/09b_aei_refseq_alu_strand.R
+params.aei_samtools_version  = '1.18'  // samtools of the indexer's AEI env; AEI_PILEUP stops on any other version
+params.aei_snps_bed          = null    // unused (indexer); kept so old configs still parse
+params.aei_refseq_bed        = null    // unused (indexer)
+params.aei_expression_bed    = null    // unused (indexer)
 params.min_alt               = 3       // alt_rule 'count'
 params.min_edit_level        = 0.01
 // 'count' (cov_alt >= min_alt) or 'binom' (alt count above the sequencing error rate).
@@ -143,7 +149,8 @@ include { SAMTOOLS_EXTRACT_CELLTYPE as SAMTOOLS_CELLTYPE_UMIMD   } from './modul
 include { SINTO_SPLIT_PERCELL  } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_DISC } from './modules/celltype_split'
 include { SINTO_SPLIT_PERCELL as SINTO_SPLIT_PERCELL_AEI } from './modules/celltype_split'
-include { AEI_CHUNK            } from './modules/aei'
+include { AEI_PILEUP           } from './modules/aei'
+include { AEI_SUM              } from './modules/aei'
 include { AEI_MERGE            } from './modules/aei'
 include { COMPUTE_GOOD_CELLS   } from './modules/goodcells'
 include { MARKDUP_CHROM        } from './modules/dedup'
@@ -247,14 +254,23 @@ workflow {
         if (!params.percell_bam_type) { error "--percell_calling requires --percell_bam_type <sample|sampleRmDup|annotated|...>" }
     }
     if (toBool(params.percell_analyses) && toBool(params.percell_aei) && params.aei_regions_bed) {
-        def missing_aei = ['rnaeditingindexer_path', 'aei_refseq_bed', 'aei_snps_bed', 'aei_expression_bed'].findAll { !params[it] }
+        def missing_aei = ['aei_genome_index', 'aei_javautils_jar', 'aei_snp_alleles', 'aei_refseq_strand_bed', 'aei_refseq_alu_strand'].findAll { !params[it] }
         if (missing_aei) { error "--percell_aei with --aei_regions_bed also needs: ${missing_aei.collect { '--' + it }.join(', ')} (conf/aei_hg38.config)" }
     }
     if (params.split_engine && !(params.split_engine in ['sinto', 'samtools'])) { error "--split_engine must be 'sinto' or 'samtools' (got '${params.split_engine}')" }
     // Engine choice lives here, not in the processes: anything a script block reads (params, task.ext) enters the
-    // task hash.
-    def split_engine = params.split_engine ?: 'samtools'
-    log.info "split_engine: ${split_engine}"
+    // task hash. The engine is recorded in <workDir>/.split_engine on the first run and reused on resume, so a
+    // resume never switches engine. Without a record: samtools.
+    def wd_dir = new File(workflow.workDir.toString())
+    def engine_file = new File(wd_dir, '.split_engine')
+    def recorded_engine = engine_file.exists() ? engine_file.text.trim() : null
+    def split_engine = params.split_engine ?: (recorded_engine ?: 'samtools')
+    def engine_why = params.split_engine ? '' : (recorded_engine ? " (recorded in ${engine_file})" : ' (default)')
+    if (params.split_engine && recorded_engine && params.split_engine != recorded_engine) {
+        log.warn "--split_engine ${params.split_engine} differs from the engine recorded for this work dir (${recorded_engine}): cached filter / split tasks will re-run"
+    }
+    if (!workflow.stubRun && recorded_engine != split_engine) { wd_dir.mkdirs(); engine_file.text = split_engine + '\n' }
+    log.info "split_engine: ${split_engine}" + engine_why
     def splitIn = { engine, ch -> engine == split_engine ? ch : Channel.empty() }
     // ── Parse samplesheet (columns: SAMPLESHEET_SPEC.md) ────────────────
     // Optional columns not in the spec: count_matrix (10x matrix dir; default
@@ -1243,19 +1259,14 @@ workflow {
             .combine(ch_aei_strand, by: 0)
             .map { id, meta, i, b, bi, names, strand -> [ meta, i, b, bi, names, strand ] }
 
-        AEI_CHUNK(
-            ch_aei_chunks,
-            genome_fasta,
-            file(params.aei_regions_bed),
-            file(params.aei_refseq_bed),
-            file(params.aei_snps_bed),
-            file(params.aei_expression_bed)
-        )
+        AEI_PILEUP(ch_aei_chunks, file(params.aei_regions_bed), file(params.aei_genome_index))
+        AEI_SUM(AEI_PILEUP.out.chunk, file(params.aei_snp_alleles), file(params.aei_refseq_strand_bed),
+                file(params.aei_refseq_alu_strand))
 
         ch_aei_n_chunks = ch_aei_cells.map { meta, bams, bais, names ->
             [ meta.id, Math.max(1, Math.ceil(names.size() / (params.percell_chunk_size as double)) as int) ]
         }
-        ch_aei_merge_in = AEI_CHUNK.out.chunk
+        ch_aei_merge_in = AEI_SUM.out.chunk
             .map { meta, csv, st -> [ meta.id, meta, csv, st ] }
             .combine(ch_aei_n_chunks, by: 0)
             .map { id, meta, csv, st, n -> [ groupKey(id, n), meta, csv, st ] }
