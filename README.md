@@ -1,7 +1,7 @@
 # scRNAEditing
 
 > [!WARNING]
-> **This pipeline is still in development and is not ready for use.** This repository accompanies a manuscript under revision. The pipeline, analysis scripts and documentation are still being tested and changed, and parts may not yet run outside our environment. Please wait for a tagged release before downloading it for your own analyses.
+> This repository accompanies a manuscript under revision. Please wait for a tagged release before downloading it for your own analyses.
 
 Nextflow pipeline for benchmarking A-to-I RNA editing detection in single-cell RNA-seq transcriptomes
 
