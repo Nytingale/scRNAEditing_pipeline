@@ -3,6 +3,8 @@
 # conda (scRNAEditing.r_packages.tsv), at the exact versions used. Run inside the
 # activated environment after creating it from scRNAEditing.linux-64.lock.txt:
 #   Rscript envs/install_r_packages.R
+# A different list can be given as the first argument, e.g. the optional plotting
+# packages in scRNAEditing.r_plot_packages.tsv.
 # Dependencies are not resolved: every dependency is already in the lock file,
 # and resolving would upgrade them.
 
@@ -42,6 +44,12 @@ for (i in seq_len(nrow(pkgs))) {
     ok <- install_tarball(file.path(cran, "Archive", p, tarball), p) ||
           install_tarball(file.path(cran, tarball), p)
     if (!ok) stop("Could not download ", p, " ", v, " from CRAN")
+  } else if (startsWith(src, "bioconductor:")) {
+    bioc <- sprintf("https://bioconductor.org/packages/%s/bioc/src/contrib", sub("^bioconductor:", "", src))
+    tarball <- sprintf("%s_%s.tar.gz", p, v)
+    ok <- install_tarball(file.path(bioc, tarball), p) ||
+          install_tarball(file.path(bioc, "Archive", p, tarball), p)
+    if (!ok) stop("Could not download ", p, " ", v, " from Bioconductor")
   } else if (startsWith(src, "github:")) {
     m <- regmatches(src, regexec("^github:([^@]+)@(.+)$", src))[[1]]
     url <- sprintf("https://codeload.github.com/%s/tar.gz/%s", m[2], m[3])
@@ -63,4 +71,4 @@ if (any(bad)) {
   stop("Version mismatch after install: ",
        paste(sprintf("%s %s (want %s)", pkgs$package[bad], got[bad], pkgs$version[bad]), collapse = ", "))
 }
-message("All ", nrow(pkgs), " R packages match scRNAEditing.r_packages.tsv")
+message("All ", nrow(pkgs), " R packages match ", basename(tsv))

@@ -1,0 +1,10 @@
+package	version	source
+GlobalOptions	0.1.4	CRAN
+shape	1.4.6.1	CRAN
+circlize	0.4.18	CRAN
+GetoptLong	1.1.1	CRAN
+clue	0.3-68	CRAN
+iterators	1.0.14	CRAN
+foreach	1.5.2	CRAN
+doParallel	1.0.17	CRAN
+ComplexHeatmap	2.26.1	bioconductor:3.22
