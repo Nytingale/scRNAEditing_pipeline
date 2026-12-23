@@ -467,8 +467,10 @@ if (opt$caller == "bcftools") {
             " minus-strand rows (ref, counts A<->T C<->G, varType)")
   }
   df$strand_orig = df$strand
-  df$site   = paste0(df$chr, ":", df$pos)
-  if (nrow(df) > 0) df$sample = opt$sample
+  if (nrow(df) > 0) {
+    df$site   = paste0(df$chr, ":", df$pos)
+    df$sample = opt$sample
+  }
 
 } else if (opt$caller == "gatk") {
   # GATK output: chr, pos, ref, alt, cov_ref, cov_alt, cov, sb_field

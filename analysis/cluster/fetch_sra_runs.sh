@@ -6,7 +6,7 @@
 # file goes to <DIR>/status/fetch_<run>.tsv (run, reads, date, k:len,...). Runs with a status file are skipped.
 # Submit with SGE qsub (parallel environment "threaded"; on Slurm, an SGE-compatible qsub wrapper):
 #   DIR=<dataset dir> NAME=<job name> TC=<max concurrent tasks> NT=<threads per task> MEM=<per job, e.g. 16G> \
-#     [HOLD=<job id to wait for>] bash fetch_sra_runs.sh submit
+#     [HOLD=<job id to wait for>] [RUNLIST=<file in DIR, default run_list.tsv>] bash fetch_sra_runs.sh submit
 # Keep TC low for anything that is not urgent: each task holds NT cpus for hours.
 #$ -S /bin/bash
 # -q <queue>: add as a "#$" line if your cluster needs one
@@ -18,12 +18,13 @@ export PATH="${SOFTWARE_DIR:-/opt/software}/sratoolkit.3.0.7-centos_linux64/bin:
 B=${SCRNA_DIR:-.}
 SELF=$B/cluster/fetch_sra_runs.sh
 A=${DIR:?}
+L=$A/${RUNLIST:-run_list.tsv}
 F=$A/fastq_files
 mkdir -p "$F" "$A/status" "$A/logs"
 
 case "${1:-${STAGE:-}}" in
 fetch)
-  read -r r nexp < <(awk -F'\t' -v i="$SGE_TASK_ID" 'NR == i + 1 {print $1, $2}' "$A/run_list.tsv")
+  read -r r nexp < <(awk -F'\t' -v i="$SGE_TASK_ID" 'NR == i + 1 {print $1, $2}' "$L")
   [ -n "${r:-}" ] || { echo "no run for task $SGE_TASK_ID"; exit 2; }
   if [ -s "$A/status/fetch_$r.tsv" ]; then echo "$r already done"; exit 0; fi
   T=$B/tmp/sra_fetch/$r; mkdir -p "$T"
@@ -49,10 +50,10 @@ fetch)
   ;;
 
 submit)
-  n=$(( $(wc -l < "$A/run_list.tsv") - 1 ))
+  n=$(( $(wc -l < "$L") - 1 ))
   qsub -terse -N "${NAME:-sra_fetch}" -t 1-$n -tc "${TC:-1}" -pe threaded "${NT:-4}" -l mem="${MEM:-8G}" \
     ${HOLD:+-hold_jid "$HOLD"} \
-    -o "$A/logs/" -e "$A/logs/" -v STAGE=fetch,DIR="$A",NT="${NT:-4}" "$SELF"
+    -o "$A/logs/" -e "$A/logs/" -v STAGE=fetch,DIR="$A",RUNLIST="${RUNLIST:-run_list.tsv}",NT="${NT:-4}" "$SELF"
   ;;
 *) echo "usage: DIR=... bash $0 submit"; exit 1 ;;
 esac
